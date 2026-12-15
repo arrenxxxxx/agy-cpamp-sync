@@ -3,9 +3,9 @@ import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, platform } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { reporter } from './status.mjs';
 import { parseStepMeta, parseGenMeta, hasTokens, extractReasoningEffort } from './metadata.mjs';
 
 const sha = (s) => createHash('sha256').update(s).digest('hex');
@@ -181,9 +181,12 @@ export async function upload(c, events) {
   }
   return ack;
 }
-export async function scan(c,{dry=false,statePath,grace=15_000}={}) {
+const emptyStats = () => ({scanned:0,unchanged:0,active:0,pending:0,added:0,duplicates:0,unreadable:0});
+export async function scan(c,{dry=false,statePath,grace=15_000,stats=emptyStats()}={}) {
+  // Setup and service management only need config(), not the SQLite runtime.
+  const { DatabaseSync } = await import('node:sqlite');
   let state;
-  const stats={scanned:0,unchanged:0,active:0,pending:0,added:0,duplicates:0,unreadable:0};
+
   try {
     if (!dry) {
       mkdirSync(dirname(statePath),{recursive:true,mode:0o700});
@@ -214,13 +217,14 @@ export async function scan(c,{dry=false,statePath,grace=15_000}={}) {
           if (!batch.length || dry) return;
           try {
             const ack = await upload(c,batch);
+            stats.added+=ack.added;
+            stats.duplicates+=ack.skipped;
+            stats.ackAt=Date.now();
             state.exec('BEGIN IMMEDIATE');
             try {
               for (const e of batch) mark.run(c.scope,e.event_hash);
               state.exec('COMMIT');
             } catch(e) { state.exec('ROLLBACK'); throw e; }
-            stats.added+=ack.added;
-            stats.duplicates+=ack.skipped;
             batch=[];
           } catch(e) { uploadError=e; throw e; }
         }
@@ -253,18 +257,25 @@ async function main() {
   const c = config({...file,...process.env},v['dry-run']);
   let stopped=false, timer, wake;
   for (const signal of ['SIGINT','SIGTERM']) process.on(signal,()=>{stopped=true;clearTimeout(timer);wake?.();});
+  const statePath = resolve(v.state||join(dirname(configPath),'state.sqlite'));
+  const report = v.watch ? reporter(statePath+'.status.json',c.scope) : null;
   let wait=c.interval;
   do {
+    const stats = emptyStats();
+    let failure;
+    report?.start();
     try {
-      const stats=await scan(c,{dry:v['dry-run'],statePath:resolve(v.state||join(dirname(configPath),'state.sqlite'))});
+      await scan(c,{dry:v['dry-run'],statePath,stats});
       if (!v.watch || stats.pending || stats.unreadable) log(JSON.stringify(stats));
       if (!v.watch && stats.unreadable) process.exitCode=2;
       wait=c.interval;
     } catch(e) {
       if (!v.watch) throw e;
+      failure=e;
       log(e.message);
       wait=Math.min(3600,wait*2);
     }
+    report?.finish(stats,failure,stopped ? 0 : wait);
     if (v.watch && !stopped) await new Promise(r=>{wake=r;timer=setTimeout(r,wait*1000);});
   } while (v.watch && !stopped);
 }

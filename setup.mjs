@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
+import { readFileSync, chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir, platform, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { serviceInfo, panel, readReport } from './status.mjs';
 import { wizard } from './wizard.mjs';
 import { config } from './sync.mjs';
 const system=platform(), home=homedir();
@@ -40,8 +41,18 @@ try {
   if (system!=='linux' && system!=='darwin') throw Error('autostart supports Linux (systemd --user) and macOS (LaunchAgent)');
   if (uid===0) throw Error('run setup as the normal AGY user, not root');
   if (mode==='status') {
-    if(system==='linux') run('systemctl',['--user','status',service+'.service','--no-pager']);
-    else run('launchctl',['print','gui/'+uid+'/'+label]);
+    const opts = {encoding:'utf8',timeout:5000};
+    const serviceState = system==='linux'
+      ? spawnSync('systemctl',['--user','show',service+'.service','--property=LoadState,ActiveState,MainPID'],opts)
+      : spawnSync('launchctl',['print','gui/'+uid+'/'+label],opts);
+    let c;
+    try {
+      const file=lstatSync(cfg);
+      if (file.isFile() && !(file.mode & 0o077)) c=config(JSON.parse(readFileSync(cfg,'utf8')));
+    } catch { /* Missing and invalid configurations are shown without exposing file contents. */ }
+    const legacy = existsSync(join(app,'sync.mjs')) && !existsSync(join(app,'status.mjs'));
+    const report = c && !legacy ? readReport(state+'.status.json',c.scope) : null;
+    console.log(panel(serviceInfo(system,serviceState),c,report,legacy,process.stdout.isTTY && !('NO_COLOR' in process.env)));
   } else if (mode==='uninstall') {
     if(system==='linux') run('systemctl',['--user','disable','--now',service+'.service']);
     else run('launchctl',['bootout','gui/'+uid+'/'+label]);
@@ -53,7 +64,7 @@ try {
     if (!c.dirs.some(existsSync)) throw Error('no AGY directory found; supply the absolute conversation directory');
     setupSecret(root);
     setupSecret(app);
-    for(const name of ['sync.mjs','metadata.mjs']) {
+    for(const name of ['status.mjs','metadata.mjs','sync.mjs']) {
       const from=resolve(here,name),to=resolve(app,name);
       if(from!==to) copyFileSync(from,to);
     }

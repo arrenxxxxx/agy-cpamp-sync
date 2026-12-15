@@ -72,6 +72,7 @@ class Setup(unittest.TestCase):
                     send('3  取消', '3', False)
                     send('已取消')
                 self.assertEqual(proc.wait(timeout=8), 0)
+                self.assertNotIn(b'ExperimentalWarning: SQLite', transcript)
                 self.assertNotIn(b'fake-admin', transcript)
                 self.assertNotIn(b'fake-client', transcript)
                 cfg = home / '.config/agy-cpamp-sync/config.json'
@@ -87,6 +88,17 @@ class Setup(unittest.TestCase):
                 self.assertEqual(data.get('AGY_SINCE'), None if date == 'all' else date or today)
                 self.assertEqual(data['SYNC_INTERVAL_SECONDS'], 90)
                 self.assertTrue((home / 'calls').exists())
+                self.assertTrue((cfg.parent / 'app/status.mjs').is_file())
+                for action in ('status', 'uninstall'):
+                    result = subprocess.run([node, CLI, action], env=env, capture_output=True,
+                                            check=True, timeout=8)
+                    self.assertNotIn(b'ExperimentalWarning: SQLite', result.stdout + result.stderr)
+                    if action == 'status':
+                        self.assertIn('配置摘要', result.stdout.decode())
+                        self.assertIn('90 秒', result.stdout.decode())
+                        self.assertNotIn(b'fake-admin', result.stdout)
+                        self.assertNotIn(b'fixture@', result.stdout)
+                        self.assertFalse((cfg.parent / 'state.sqlite').exists())
             finally:
                 os.close(master)
                 if proc.poll() is None:

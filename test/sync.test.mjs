@@ -155,3 +155,32 @@ test('Node compatibility starts at 22.13.0',()=>{
   for (const version of ['20.19.0','21.7.3','22.9.0','22.12.99']) assert.equal(supportsNode(version),false,version);
   for (const version of ['22.13.0','22.21.1','23.11.0','24.0.0']) assert.equal(supportsNode(version),true,version);
 });
+
+test('watch records a rejected mock batch with backoff and no secrets',async t=>{
+  const data=fixture(t);
+  const ep=await endpoint(t,(_req,res)=>{res.statusCode=503;res.end();});
+  const file=join(data.root,'config.json');
+  writeFileSync(file,JSON.stringify(env(ep.url,data.dir)),{mode:0o600});
+  const child=spawn(process.execPath,['sync.mjs','--watch','--config',file],{
+    env:{HOME:data.root},stdio:'ignore',
+  });
+  t.after(()=>child.kill());
+  const {readFileSync}=await import('node:fs');
+  const path=data.statePath+'.status.json';
+  for(let i=0;i<100;i++){
+    if(existsSync(path)){
+      const raw=readFileSync(path,'utf8');
+      const r=JSON.parse(raw);
+      if(r.last){
+        assert.equal(r.pid,child.pid);
+        assert.equal(r.last.reason,'HTTP 503');
+        assert.equal(r.next-r.last.at,240000);
+        assert.doesNotMatch(raw,/mock-admin|mock-client|fixture@|127\.0\.0\.1/);
+        assert.equal(ep.calls.length,1);
+        return;
+      }
+    }
+    await new Promise(resolve=>setTimeout(resolve,50));
+  }
+  assert.fail('no completed watch cycle');
+});

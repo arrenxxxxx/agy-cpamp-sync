@@ -1,6 +1,6 @@
 {
   "name": "agy-cpamp-sync",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "type": "module",
   "engines": {
     "node": ">=22.13.0"
@@ -20,6 +20,7 @@
     "setup.mjs",
     "wizard.mjs",
     "setup.sh",
+    "status.mjs",
     "sync.mjs"
   ],
   "repository": {
