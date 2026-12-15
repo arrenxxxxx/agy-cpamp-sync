@@ -4,7 +4,7 @@
 
 ## 运行
 
-准备 Node.js 24+。在平时运行 AGY 的 Linux 或 Mac 上，用普通账户执行：
+需要 Node.js 22.13.0 或更高版本。部分版本会提示内置 SQLite 仍处于实验阶段，这条警告不影响运行。在平时运行 AGY 的 Linux 或 Mac 上，用普通账户执行：
 
 ```bash
 npx --yes agy-cpamp-sync setup

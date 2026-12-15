@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import './runtime.mjs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -9,10 +10,7 @@ function exec(bin, entry, argv) {
   process.exitCode = result.status ?? (result.signal === 'SIGINT' ? 130 : 1);
 }
 
-if (Number(process.versions.node.split('.')[0]) < 24) {
-  console.error('AGY Sync requires Node.js 24+.');
-  process.exitCode = 1;
-} else if (!command || ['-h', '--help', 'help'].includes(command)) {
+if (!command || ['-h', '--help', 'help'].includes(command)) {
   console.log('agy-cpamp-sync setup | status | uninstall | dry-run | sync');
 } else if (['setup', 'status', 'uninstall'].includes(command) && args.length === 0) {
   if (!['linux', 'darwin'].includes(process.platform)) {

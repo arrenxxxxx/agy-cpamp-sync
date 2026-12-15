@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
+import { supportsNode } from '../runtime.mjs';
 import { config, scan } from '../sync.mjs';
 
 const now = 1_789_000_000;
@@ -50,7 +51,7 @@ test('CLI dry run and upload: privacy, stable hash, token arithmetic, and increm
   const ep=await endpoint(t,(req,res)=>res.end(JSON.stringify(reply(1))));
   const cfg=join(f.root,'config.json');writeFileSync(cfg,JSON.stringify(env(ep.url,f.dir)),{mode:0o600});
   const args=[resolve('sync.mjs'),'--config',cfg,'--state',f.statePath];
-  const dry=await run([...args,'--dry-run']);
+  const dry=await run([resolve('cli.mjs'),'dry-run',...args.slice(1)]);
   assert.equal(dry.code,0,dry.err);assert.match(dry.out,/"pending":1/);
   assert.equal(ep.calls.length,0);assert.equal(existsSync(f.statePath),false);
   assert.equal((await run(args)).code,0);
@@ -148,4 +149,9 @@ test('normalize model variants independently of effort and keep event identity',
     assert.equal(e.total_tokens,18);
     assert.equal(e.event_hash,hash('antigravity|'+hash('mock-client-secret')+'|test-session|'+(i+1)+'|response-secret-metadata'));
   });
+});
+
+test('Node compatibility starts at 22.13.0',()=>{
+  for (const version of ['20.19.0','21.7.3','22.9.0','22.12.99']) assert.equal(supportsNode(version),false,version);
+  for (const version of ['22.13.0','22.21.1','23.11.0','24.0.0']) assert.equal(supportsNode(version),true,version);
 });
