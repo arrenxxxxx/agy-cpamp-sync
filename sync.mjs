@@ -61,8 +61,23 @@ export function config(env, dry = false) {
 function safeModel(value) {
   return /^[a-zA-Z0-9][a-zA-Z0-9_.: -]{0,127}$/.test(value || '') ? value : '';
 }
+// Numeric IDs are a fallback for missing names, never a reasoning level.
+const modelIds = new Map([
+  [1525,'gemini-4-hydrogen'], [1532,'gemini-4-neon'],
+  [1533,'gemini-4-neon'], [1534,'gemini-4-neon'],
+  [1401,'claude-opus-5.5'], [1402,'claude-opus-5.5'],
+]);
+function knownModel(value) {
+  const name = value.toLowerCase().replace(/[ _]+/g,'-');
+  const gemini = /^(gemini-4-(?:neon|hydrogen|carbon))(?:-[a-z0-9]+)*$/.exec(name);
+  if (gemini) return gemini[1];
+  const claude = /^claude-(opus|sonnet)-5[.-]5(?:-[a-z0-9]+)*$/.exec(name);
+  if (claude) return 'claude-'+claude[1]+'-5.5';
+  const placeholder = /^model-placeholder-m(\d+)$/.exec(name);
+  return placeholder ? modelIds.get(1000+Number(placeholder[1])) : undefined;
+}
 function modelName(value) {
-  return (safeModel(value) || 'unknown').replace(/-(?:tiered-)?(minimal|low|medium|high|xhigh|max|h)$/i,'');
+  return knownModel(value) || value.replace(/-(?:tiered-)?(minimal|low|medium|high|extra|xhigh|max)$/i,'');
 }
 function toEvent(c, session, idx, g, linked) {
   if (linked.some(s=>s.status===2)) return null;
@@ -74,11 +89,13 @@ function toEvent(c, session, idx, g, linked) {
   if (!ts || ts < c.sinceMs) return null;
   const ttft = g.ttftMs || (step?.startMs && step.firstMs>=step.startMs ? step.firstMs-step.startMs : 0);
   const latency = Math.max(ttft, g.ttftMs+g.streamMs || (step?.startMs && step.endMs>=step.startMs ? step.endMs-step.startMs : 0));
-  const rawServed = safeModel(g.servedModel)||safeModel(g.fallbackModel)||'unknown';
-  const rawAsked = safeModel(g.requestedModel)||rawServed;
-  const model = modelName(rawServed);
+  const rawServed = safeModel(g.servedModel) || safeModel(g.fallbackModel);
+  const rawAsked = safeModel(g.requestedModel);
+  // Only allow known model families from free-form display labels.
+  const model = modelName(rawServed) || knownModel(g.displayName.split('(')[0].trim())
+    || modelIds.get(u.modelId || g.modelId) || modelName(rawAsked) || 'unknown';
   const input = u.input+u.cacheRead+u.cacheCreation;
-  const output = Math.max(u.output || u.reasoning+u.text, u.reasoning);
+  const output = Math.max(u.output, u.reasoning+u.text);
   if (!Number.isSafeInteger(input+output)) return null;
   const original = u.responseId || step?.usage?.responseId || g.genUuid || uuid('agy-req:'+session+':'+idx);
   // Keep prototype event hashes compatible; opaque IDs below do not disclose source conversation IDs.
@@ -89,7 +106,7 @@ function toEvent(c, session, idx, g, linked) {
     request_id: uuid('agy-cpamp:'+eventHash), event_hash:eventHash,
     timestamp_ms:ts, timestamp:new Date(ts).toISOString(),
     provider:'antigravity', executor_type:'AntigravityExecutor', model, analytics_model:model,
-    requested_model:modelName(rawAsked), resolved_model:model, response_model:model,
+    requested_model:modelName(rawAsked)||model, resolved_model:model, response_model:model,
     generate:true, stream:true, method:'POST', path, endpoint:'POST '+path,
     auth_type:'oauth', auth_index:sha('antigravity-auth:'+c.email).slice(0,16),
     source:'antigravity-local', source_hash:sha(c.email), api_key_hash:c.apiHash,

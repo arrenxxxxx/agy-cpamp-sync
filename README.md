@@ -35,6 +35,9 @@ Linux/macOS 安装配置保存在 `~/.config/agy-cpamp-sync/config.json`。非�
 ## 统计口径与隐私
 
 - 一条记录对应一个带有效用量和时间戳的 AGY 模型生成，不是一个对话，也不是实际经 CPA 转发的一次请求。发送模型、请求时间、输入/输出/缓存/推理 token、可读到的耗时和分组字段；**不包括正文、工具参数、文件路径、Google OAuth 令牌或 CPA 客户端 Key 原文**。
+- 基础模型和推理等级分开上报。Gemini 4 Neon（含 `-h`、`-b` 等变体）统一为 `gemini-4-neon`，Hydrogen 和 Carbon 各自归类。Claude Opus / Sonnet 5.5 统一使用 `5.5` 版本号。实际模型名缺失时，尝试已知显示名、数字模型 ID 和请求模型名。
+- `reasoning_effort` 优先采用显示名称括号中的等级，再查请求和实际模型 ID 的完整等级后缀。单字母后缀不代表等级，无法判断时省略该字段。输出 token 取报告总输出与正文加推理之和的较大值。
+- 升级保留原事件哈希和增量同步状态。已导入的记录不会自动改名或重新上报。CPAMP 看板可能按推理等级拆分展示同一个基础模型。
 - CPAMP 可以按它自己的价格表显示估算，不是 Google 账单。已经经 CPA 并被 CPAMP 采集的同一流量，**不要再次导入**；网关原生事件与本地事件不保证互相去重。
 - 读只读 SQLite 及其 WAL；跳过最近还在写入的库和已知进行中的步骤。无有效用量/时间戳的记录不凑数。字段映射依据提供的 SQLite/Protobuf 原型，AGY 升级改变格式可能需要更新解析；不支持只有加密文件、JSONL 或没有这些表的历史目录。
 - 批量调用 [CPAMP 用量导入](https://github.com/cpamp-hq/cpamp/blob/main/apps/manager-server/internal/http/controller/usage/handler.go)；同一来源的稳定事件哈希和本地 SQLite 状态用于断点恢复。只有完整导入或 CPAMP 识别为已有记录后才记账。HTTP 出错会退避重试；已扫过且主库/WAL 都没变的文件不会重新打开。请勿为同一批历史轮换归属 Key 后再次回填（哈希会变）。

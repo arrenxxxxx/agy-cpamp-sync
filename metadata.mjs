@@ -89,7 +89,8 @@ function parseUsage(buf) {
     if (w === 0) {
       const n = Number(v);
       if (!Number.isSafeInteger(n) || n < 0) return;
-      if (f === 2) u.input = n;
+      if (f === 1) u.modelId = n;
+      else if (f === 2) u.input = n;
       else if (f === 3) u.output = n;
       else if (f === 4) u.cacheCreation = n;
       else if (f === 5) u.cacheRead = n;
@@ -141,7 +142,8 @@ function parseGenMeta(buf) {
   eachField(buf, (f, w, v) => {
     if (f === 1 && w === 2) {
       eachField(v, (sf, sw, sv) => {
-        if (sf === 4 && sw === 2) gen.usage = parseUsage(sv);
+        if (sf === 3 && sw === 0) gen.modelId = Number(sv);
+        else if (sf === 4 && sw === 2) gen.usage = parseUsage(sv);
         else if (sf === 9 && sw === 2) {
           eachField(sv, (tf, tw, tv) => {
             if (tf === 4 && tw === 2) gen.genTsMs = parseTimestampMs(tv);
@@ -189,7 +191,6 @@ function extractReasoningEffort(displayName, ...rawModelIds) {
   const mapEffort = (val) => {
     const v = val.toLowerCase();
     if (v === 'extra') return 'xhigh';
-    if (v === 'h') return 'high';
     return v;
   };
 
@@ -197,7 +198,7 @@ function extractReasoningEffort(displayName, ...rawModelIds) {
   if (fromDisplay) return mapEffort(fromDisplay[1]);
 
   for (const id of rawModelIds) {
-    const fromModel = /-(?:tiered-)?(minimal|low|medium|high|xhigh|max|h)$/i.exec(id || '');
+    const fromModel = /-(?:tiered-)?(minimal|low|medium|high|extra|xhigh|max)$/i.exec(id || '');
     if (fromModel) return mapEffort(fromModel[1]);
   }
   return '';

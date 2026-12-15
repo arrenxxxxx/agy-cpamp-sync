@@ -105,3 +105,47 @@ test('http 200 with HTML is not accepted as an import receipt',async t=>{
   const ep=await endpoint(t,(req,res)=>res.end('<html>sign in</html>'));
   await assert.rejects(scan(config(env(ep.url,f.dir)),f),/invalid import receipt/);
 });
+
+test('normalize model variants independently of effort and keep event identity',async t=>{
+  const fixtureData=fixture(t);
+  const cases=[
+    ['gemini-4-neon-h','Gemini 4 Neon (Medium)','gemini-4-neon-high',1533,'gemini-4-neon','medium'],
+    ['gemini-4-neon-b','Gemini 4 Neon (High)','',1532,'gemini-4-neon','high'],
+    ['gemini-4-neon-h','','',1533,'gemini-4-neon',undefined],
+    ['gemini-4-neon','','gemini-4-neon-low',1534,'gemini-4-neon','low'],
+    ['gemini-4-neon-tiered-extra','','',0,'gemini-4-neon','xhigh'],
+    ['gemini-4-hydrogen-high','','',0,'gemini-4-hydrogen','high'],
+    ['Gemini_4_Carbon-trial','','',0,'gemini-4-carbon',undefined],
+    ['claude-opus-5-5-high','','',1402,'claude-opus-5.5','high'],
+    ['','Claude Sonnet 5.5 (Max)','',0,'claude-sonnet-5.5','max'],
+    ['','','',1533,'gemini-4-neon',undefined],
+    ['','','gemini-4-neon-medium',0,'gemini-4-neon','medium'],
+    ['model_placeholder_m532','','',0,'gemini-4-neon',undefined],
+    ['custom-h','private display sentinel','',0,'custom-h',undefined],
+    ['','private display sentinel','',0,'unknown',undefined],
+  ];
+  const db=new DatabaseSync(fixtureData.path);
+  const put=db.prepare('INSERT OR REPLACE INTO gen_metadata VALUES (?,?)');
+  cases.forEach(([served,display,asked,id],i)=>{
+    const tokens=b(4,f(1,id),f(2,10),f(3,5),f(9,3),f(10,5),b(11,'response-secret-metadata'));
+    put.run(i+1,Buffer.concat([b(1,tokens,b(9,b(4,f(1,now))),b(19,served),b(21,display)),b(3,b(28,asked))]));
+  });
+  db.close();
+  const ep=await endpoint(t,(req,res)=>res.end(JSON.stringify(reply(cases.length))));
+  const stats=await scan(config(env(ep.url,fixtureData.dir)),{...fixtureData,grace:-100000});
+  assert.equal(stats.added,cases.length);
+  assert.doesNotMatch(ep.calls[0].raw,/private display sentinel/);
+  const events=ep.calls[0].raw.trim().split('\n').map(line=>JSON.parse(line));
+  cases.forEach((row,i)=>{
+    const [served, , , , model, effort]=row;
+    const e=events[i];
+    for (const key of ['model','analytics_model','requested_model','resolved_model','response_model']) {
+      assert.equal(e[key],model,served+' '+key);
+    }
+    assert.equal(e.reasoning_effort,effort);
+    assert.equal(e.path,'/v1beta/models/'+model+':streamGenerateContent');
+    assert.equal(e.output_tokens,8);
+    assert.equal(e.total_tokens,18);
+    assert.equal(e.event_hash,hash('antigravity|'+hash('mock-client-secret')+'|test-session|'+(i+1)+'|response-secret-metadata'));
+  });
+});
