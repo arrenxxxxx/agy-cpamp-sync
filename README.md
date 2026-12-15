@@ -4,7 +4,13 @@
 
 ## 运行
 
-准备 Node.js 24+。在平时运行 AGY 的电脑上，用普通账户执行：
+准备 Node.js 24+。在平时运行 AGY 的 Linux 或 Mac 上，用普通账户执行（从 GitHub 取安装器，需要 Git）：
+
+```bash
+npx --yes github:arrenxxxxx/agy-cpamp-sync setup
+```
+
+不需要克隆项目。装好后是本机服务在运行，不依赖 npx 缓存。也可以下载源码后运行：
 
 ```bash
 node sync.mjs --dry-run     # 可选：只统计候选条数，不联网、不写状态

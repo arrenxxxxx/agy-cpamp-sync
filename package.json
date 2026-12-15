@@ -1,9 +1,31 @@
 {
   "name": "agy-cpamp-sync",
-  "version": "0.1.0",
-  "private": true,
+  "version": "0.1.1",
   "type": "module",
-  "engines": { "node": ">=24" },
-  "scripts": { "test": "node --test" },
-  "license": "MIT"
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test"
+  },
+  "license": "MIT",
+  "description": "Lightweight, local-first Antigravity token usage sync for CPAMP",
+  "bin": {
+    "agy-cpamp-sync": "./cli.mjs"
+  },
+  "files": [
+    "cli.mjs",
+    "metadata.mjs",
+    "setup.mjs",
+    "setup.sh",
+    "sync.mjs"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/arrenxxxxx/agy-cpamp-sync.git"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  }
 }
