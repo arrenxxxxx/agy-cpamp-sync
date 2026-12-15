@@ -1,0 +1,256 @@
+#!/usr/bin/env node
+import { createHash } from 'node:crypto';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { homedir, platform } from 'node:os';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { parseArgs } from 'node:util';
+import { parseStepMeta, parseGenMeta, hasTokens, extractReasoningEffort } from './metadata.mjs';
+
+const sha = (s) => createHash('sha256').update(s).digest('hex');
+function uuid(s) {
+  const h = sha(s);
+  return [h.slice(0,8),h.slice(8,12),'4'+h.slice(13,16),'a'+h.slice(17,20),h.slice(20,32)].join('-');
+}
+const userRoot = join(homedir(), '.config', 'agy-cpamp-sync');
+const defaults = [join(homedir(), '.gemini', 'antigravity-cli', 'conversations'), join(homedir(), '.gemini', 'antigravity', 'conversations')];
+const log = (line) => console.log(new Date().toISOString(), line);
+const localHTTP = new Set(['localhost','127.0.0.1','[::1]']);
+function positiveInt(v, fallback, min, max) {
+  if (v === undefined || v === '') return fallback;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < min || n > max) throw Error('interval must be 30–3600 seconds');
+  return n;
+}
+function privateMode(path) {
+  const st = lstatSync(path);
+  if (!st.isFile() || st.isSymbolicLink()) throw Error('config must be a regular file');
+  if (platform() !== 'win32' && (st.mode & 0o077)) throw Error('config must have mode 600');
+}
+export function config(env, dry = false) {
+  const data = {};
+  let host;
+  if (!dry || env.CPAMP_HOST) {
+    try { host = new URL(env.CPAMP_HOST); } catch { throw Error('CPAMP_HOST must be an explicit HTTPS URL'); }
+    if ((host.protocol !== 'https:' && !(host.protocol === 'http:' && localHTTP.has(host.hostname))) ||
+        host.username || host.password || host.search || host.hash) throw Error('use HTTPS, or HTTP on loopback only; no URL credentials, query, or fragment');
+    host.pathname = host.pathname.replace(/\/+$/, '') + '/v0/management/usage/import';
+  }
+  data.url = host?.href || '';
+  data.key = env.CPAMP_ADMIN_KEY || '';
+  data.apiHash = (env.CPAMP_CLIENT_API_KEY_HASH || (env.CPAMP_CLIENT_API_KEY ? sha(env.CPAMP_CLIENT_API_KEY) : '')).toLowerCase();
+  data.email = (env.AGY_ACCOUNT_EMAIL || '').trim();
+  if (!dry && !data.key) throw Error('missing CPAMP_ADMIN_KEY');
+  if ((!dry || data.apiHash) && !/^[a-f0-9]{64}$/.test(data.apiHash)) throw Error('set CPAMP_CLIENT_API_KEY or its 64-hex SHA-256');
+  if ((!dry || data.email) && !/^[^\s@/\\]+@[^\s@/\\]+\.[^\s@/\\]+$/.test(data.email)) throw Error('set a valid AGY_ACCOUNT_EMAIL');
+  if (data.email.length > 160 || /[\u0000-\u001f\u007f]/.test(data.email)) throw Error('invalid AGY account label');
+  data.dirs = env.AGY_DB_DIRS ? env.AGY_DB_DIRS.split(platform()==='win32'?';':':').filter(Boolean).map(p=>p.startsWith('~/')?join(homedir(),p.slice(2)):p) : defaults;
+  if (!data.dirs.length || data.dirs.some(p=>!isAbsolute(p))) throw Error('AGY_DB_DIRS must contain absolute paths');
+  data.since = env.AGY_SINCE || '';
+  if (data.since) {
+    const ms = Date.parse(data.since + 'T00:00:00.000Z');
+    if (!/^\d{4}-\d\d-\d\d$/.test(data.since) || !Number.isFinite(ms) || new Date(ms).toISOString().slice(0,10)!==data.since) throw Error('AGY_SINCE must be YYYY-MM-DD (UTC)');
+    data.sinceMs = ms;
+  } else data.sinceMs = 0;
+  data.interval = positiveInt(env.SYNC_INTERVAL_SECONDS, 120, 30, 3600);
+  data.scope = sha(JSON.stringify([data.url,data.apiHash,data.email,data.since]));
+  return data;
+}
+
+function safeModel(value) {
+  return /^[a-zA-Z0-9][a-zA-Z0-9_.: -]{0,127}$/.test(value || '') ? value : '';
+}
+function modelName(value) {
+  return (safeModel(value) || 'unknown').replace(/-(?:tiered-)?(minimal|low|medium|high|xhigh|max|h)$/i,'');
+}
+function toEvent(c, session, idx, g, linked) {
+  if (linked.some(s=>s.status===2)) return null;
+  const sorted = [...linked].sort((a,b)=>a.idx-b.idx);
+  const step = sorted.find(s=>hasTokens(s.usage)) || sorted[0];
+  const u = hasTokens(g.usage) ? g.usage : step?.usage;
+  if (!hasTokens(u)) return null;
+  const ts = sorted.find(s=>s.startMs>0)?.startMs || g.genTsMs;
+  if (!ts || ts < c.sinceMs) return null;
+  const ttft = g.ttftMs || (step?.startMs && step.firstMs>=step.startMs ? step.firstMs-step.startMs : 0);
+  const latency = Math.max(ttft, g.ttftMs+g.streamMs || (step?.startMs && step.endMs>=step.startMs ? step.endMs-step.startMs : 0));
+  const rawServed = safeModel(g.servedModel)||safeModel(g.fallbackModel)||'unknown';
+  const rawAsked = safeModel(g.requestedModel)||rawServed;
+  const model = modelName(rawServed);
+  const input = u.input+u.cacheRead+u.cacheCreation;
+  const output = Math.max(u.output || u.reasoning+u.text, u.reasoning);
+  if (!Number.isSafeInteger(input+output)) return null;
+  const original = u.responseId || step?.usage?.responseId || g.genUuid || uuid('agy-req:'+session+':'+idx);
+  // Keep prototype event hashes compatible; opaque IDs below do not disclose source conversation IDs.
+  const eventHash = sha('antigravity|'+c.apiHash+'|'+session+'|'+idx+'|'+original);
+  const path = '/v1beta/models/'+encodeURIComponent(model)+':streamGenerateContent';
+  const effort = extractReasoningEffort(g.displayName,rawAsked,rawServed);
+  return {
+    request_id: uuid('agy-cpamp:'+eventHash), event_hash:eventHash,
+    timestamp_ms:ts, timestamp:new Date(ts).toISOString(),
+    provider:'antigravity', executor_type:'AntigravityExecutor', model, analytics_model:model,
+    requested_model:modelName(rawAsked), resolved_model:model, response_model:model,
+    generate:true, stream:true, method:'POST', path, endpoint:'POST '+path,
+    auth_type:'oauth', auth_index:sha('antigravity-auth:'+c.email).slice(0,16),
+    source:'antigravity-local', source_hash:sha(c.email), api_key_hash:c.apiHash,
+    account_snapshot:c.email, auth_label_snapshot:c.email,
+    auth_provider_snapshot:'antigravity', auth_account_id_snapshot:uuid('antigravity-account:'+c.email),
+    auth_snapshot_at_ms:ts+latency, ...(effort?{reasoning_effort:effort}:{}),
+    input_tokens:input, output_tokens:output, reasoning_tokens:u.reasoning,
+    cached_tokens:u.cacheRead, cache_read_tokens:u.cacheRead, cache_creation_tokens:u.cacheCreation,
+    total_tokens:input+output, latency_ms:latency, ttft_ms:ttft,
+    failed:false, fail_status_code:200, created_at_ms:ts+latency, derived_cache_input_mode:'included_in_input',
+  };
+}
+function sig(path) {
+  const files = [path, path+'-wal'].map((p,i)=>{
+    try {
+      const s = statSync(p);
+      return [s.ino,s.size,s.mtimeMs,s.ctimeMs];
+    } catch(e) {
+      if (i===1 && e.code==='ENOENT') return null;
+      throw e;
+    }
+  });
+  return { stamp:JSON.stringify(files), mtime:Math.max(files[0][2],files[1]?.[2]||0) };
+}
+function* readEvents(db, path, c, seen) {
+  const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('gen_metadata','steps','trajectory_meta')").all().map(r=>r.name));
+  if (!tables.has('gen_metadata')) throw Error('unsupported database schema');
+  const meta = tables.has('trajectory_meta') ? db.prepare('SELECT trajectory_id, cascade_id FROM trajectory_meta LIMIT 1').get() : null;
+  const session = meta?.trajectory_id || meta?.cascade_id || basename(path,'.db');
+  const byIdx = new Map(), byGen = new Map();
+  if (tables.has('steps')) {
+    for (const r of db.prepare('SELECT idx,status,metadata FROM steps ORDER BY idx').iterate()) {
+      const item = { idx:r.idx,status:r.status,...parseStepMeta(r.metadata) };
+      byIdx.set(r.idx,item);
+      if (item.genIdx!==null) {
+        if (!byGen.has(item.genIdx)) byGen.set(item.genIdx,[]);
+        byGen.get(item.genIdx).push(item);
+      }
+    }
+  }
+  for (const r of db.prepare('SELECT idx,data FROM gen_metadata ORDER BY idx').iterate()) {
+    if (!r.data) continue;
+    const g = parseGenMeta(r.data);
+    const linked = byGen.get(r.idx) || g.stepIndices.map(i=>byIdx.get(i)).filter(Boolean);
+    if (!linked.length && g.lastStepIndex!==null) {
+      const fallback = byIdx.get(g.lastStepIndex+1)||byIdx.get(g.lastStepIndex);
+      if (fallback) linked.push(fallback);
+    }
+    const event=toEvent(c,session,r.idx,g,linked);
+    if (event && !seen(event.event_hash)) yield event;
+  }
+}
+export async function upload(c, events) {
+  let response;
+  try {
+    response = await fetch(c.url,{
+      method:'POST', redirect:'error', signal:AbortSignal.timeout(20_000),
+      headers:{Authorization:'Bearer '+c.key,'Content-Type':'application/x-ndjson','Accept':'application/json'},
+      body:events.map(e=>JSON.stringify(e)).join('\n')+'\n',
+    });
+  } catch { throw Error('CPAMP connection failed or timed out (redirects disabled)'); }
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw Error('CPAMP import HTTP '+response.status);
+  }
+  let ack;
+  try { ack = await response.json(); } catch { throw Error('CPAMP returned an invalid import receipt'); }
+  if (ack?.failed!==0 || ack?.unsupported!==0 || ack?.total!==events.length ||
+      !Number.isSafeInteger(ack.added) || !Number.isSafeInteger(ack.skipped) ||
+      ack.added<0 || ack.skipped<0 || ack.added+ack.skipped!==events.length) {
+    throw Error('CPAMP did not acknowledge the full batch; local state not advanced');
+  }
+  return ack;
+}
+export async function scan(c,{dry=false,statePath,grace=15_000}={}) {
+  let state;
+  const stats={scanned:0,unchanged:0,active:0,pending:0,added:0,duplicates:0,unreadable:0};
+  try {
+    if (!dry) {
+      mkdirSync(dirname(statePath),{recursive:true,mode:0o700});
+      if (!existsSync(statePath)) writeFileSync(statePath,'',{mode:0o600,flag:'ax'});
+      privateMode(statePath);
+      state = new DatabaseSync(statePath);
+      state.exec('PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS sent (scope TEXT, hash TEXT, PRIMARY KEY(scope,hash)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS files (scope TEXT, path TEXT, stamp TEXT, PRIMARY KEY(scope,path)) WITHOUT ROWID;');
+    }
+    const exists = state?.prepare('SELECT 1 FROM sent WHERE scope=? AND hash=?');
+    const mark = state?.prepare('INSERT OR IGNORE INTO sent VALUES (?,?)');
+    const getStamp = state?.prepare('SELECT stamp FROM files WHERE scope=? AND path=?');
+    const putStamp = state?.prepare('INSERT OR REPLACE INTO files VALUES (?,?,?)');
+    const dirs = [...new Set(c.dirs)].filter(existsSync);
+    if (!dirs.length) throw Error('no AGY conversation directory found; set AGY_DB_DIRS');
+    for (const dir of dirs) for (const entry of readdirSync(dir,{withFileTypes:true})) {
+      if (!entry.isFile() || !entry.name.endsWith('.db')) continue;
+      const path = join(dir,entry.name);
+      let snapshot, db, uploadError;
+      try {
+        snapshot = sig(path);
+        if (Date.now()-snapshot.mtime<grace) { stats.active++; continue; }
+        if (getStamp?.get(c.scope,path)?.stamp===snapshot.stamp) { stats.unchanged++; continue; }
+        db = new DatabaseSync(path,{readOnly:true,allowExtension:false,enableDoubleQuotedStringLiterals:false});
+        db.exec('PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=250; BEGIN');
+        stats.scanned++;
+        let batch=[];
+        async function send() {
+          if (!batch.length || dry) return;
+          try {
+            const ack = await upload(c,batch);
+            state.exec('BEGIN IMMEDIATE');
+            try {
+              for (const e of batch) mark.run(c.scope,e.event_hash);
+              state.exec('COMMIT');
+            } catch(e) { state.exec('ROLLBACK'); throw e; }
+            stats.added+=ack.added;
+            stats.duplicates+=ack.skipped;
+            batch=[];
+          } catch(e) { uploadError=e; throw e; }
+        }
+        for (const event of readEvents(db,path,c,h=>Boolean(exists?.get(c.scope,h)))) {
+          stats.pending++;
+          if (!dry) batch.push(event);
+          if (batch.length>=100) await send();
+        }
+        await send();
+        if (snapshot.stamp===sig(path).stamp) putStamp?.run(c.scope,path,snapshot.stamp);
+      } catch(e) {
+        if (uploadError) throw uploadError;
+        stats.unreadable++;
+      } finally { db?.close(); }
+    }
+    return stats;
+  } finally { state?.close(); }
+}
+async function main() {
+  const { values:v } = parseArgs({ options:{
+    config:{type:'string'}, state:{type:'string'}, 'dry-run':{type:'boolean'},
+    watch:{type:'boolean'}, help:{type:'boolean'},
+  }});
+  if (v.help) return console.log('Usage: node sync.mjs [--dry-run | --watch] [--config FILE] [--state FILE]\nWith no flags: run one upload pass. Dry-run makes no requests and writes no state.');
+  if (v.watch && v['dry-run']) throw Error('use --dry-run without --watch');
+  const configPath=resolve(v.config||join(userRoot,'config.json'));
+  let file={};
+  if (existsSync(configPath)) { privateMode(configPath); file=JSON.parse(readFileSync(configPath,'utf8')); }
+  else if (v.config) throw Error('specified config file not found');
+  const c = config({...file,...process.env},v['dry-run']);
+  let stopped=false, timer, wake;
+  for (const signal of ['SIGINT','SIGTERM']) process.on(signal,()=>{stopped=true;clearTimeout(timer);wake?.();});
+  let wait=c.interval;
+  do {
+    try {
+      const stats=await scan(c,{dry:v['dry-run'],statePath:resolve(v.state||join(dirname(configPath),'state.sqlite'))});
+      if (!v.watch || stats.pending || stats.unreadable) log(JSON.stringify(stats));
+      if (!v.watch && stats.unreadable) process.exitCode=2;
+      wait=c.interval;
+    } catch(e) {
+      if (!v.watch) throw e;
+      log(e.message);
+      wait=Math.min(3600,wait*2);
+    }
+    if (v.watch && !stopped) await new Promise(r=>{wake=r;timer=setTimeout(r,wait*1000);});
+  } while (v.watch && !stopped);
+}
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href===import.meta.url) {
+  main().catch(e=>{console.error('AGY Sync: '+e.message);process.exitCode=1;});
+}

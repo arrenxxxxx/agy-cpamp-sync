@@ -1,2 +1,45 @@
-# agy-cpamp-sync
-Lightweight, local-first Antigravity usage sync for CPAMP.
+# AGY → CPAMP Sync
+
+把 Google Antigravity CLI 本机记录中的**模型用量统计**增量写到自己的 [CPAMP](https://github.com/cpamp-hq/cpamp)。不调用模型、不改 AGY 数据库、不上传对话正文。独立项目，不需要 Fork 或修改 CPAMP。
+
+## 运行
+
+准备 Node.js 24+。在平时运行 AGY 的电脑上，用普通账户执行：
+
+```bash
+node sync.mjs --dry-run     # 可选：只统计候选条数，不联网、不写状态
+bash setup.sh               # 填几项信息，安装并启动用户级服务
+bash setup.sh status
+```
+
+Linux 使用 systemd 用户服务，macOS 使用 LaunchAgent，登录后自动运行；这不等于电脑关机或休眠后还能运行。Windows 暂不提供一键常驻安装器，可手动使用 `node sync.mjs --watch --config 路径`。安装目录可独立于源码目录，停止服务用 `bash setup.sh uninstall`，保留同步状态与配置。
+
+| 配置 | 用途 |
+| --- | --- |
+| `CPAMP_HOST` | 自己的 CPAMP **管理面板**地址，不是 CPA 模型接口。要求 HTTPS，本机回环地址可 HTTP。 |
+| `CPAMP_ADMIN_KEY` | CPAMP 导入接口接受的管理 Bearer Key。仅存在本机权限 600 的配置文件和对指定 CPAMP 的请求头。 |
+| `CPAMP_CLIENT_API_KEY` | 平常调用 CPA/Codex 使用的真实 Key。只用于计算 SHA-256，不保存原值、不发给 CPAMP。也可直接填 `CPAMP_CLIENT_API_KEY_HASH`。 |
+| `AGY_ACCOUNT_EMAIL` | 此批本地 AGY 记录所属账号。邮箱作为账号归属字段发给自己的 CPAMP，不是登录凭据。 |
+| `AGY_DB_DIRS` | 可选。自动探测 `~/.gemini/antigravity-cli/conversations` 和 `~/.gemini/antigravity/conversations`；只支持其中具有所需 SQLite 表的 `.db` 文件。也可指定一个或多个绝对路径（Linux/macOS 用冒号分隔，Windows 用分号）。 |
+| `AGY_SINCE` | UTC 起始日期 `YYYY-MM-DD`。安装默认从当天 UTC 零点回填；明确输入 `all` 才回填全部。 |
+| `SYNC_INTERVAL_SECONDS` | 默认 120 秒，支持 30–3600。 |
+
+Linux/macOS 安装配置保存在 `~/.config/agy-cpamp-sync/config.json`。非交互运行可通过 `--config` 指定 JSON 对象（键见上表；POSIX 权限设为 `600`），也可用同名环境变量覆盖。Windows 请把配置置于仅当前账户可读的目录。需要每台设备分别安装；不要给多个 AGY 账号混用同一个数据目录和邮箱。
+
+## 统计口径与隐私
+
+- 一条记录对应一个带有效用量和时间戳的 AGY 模型生成，不是一个对话，也不是实际经 CPA 转发的一次请求。发送模型、请求时间、输入/输出/缓存/推理 token、可读到的耗时和分组字段；**不包括正文、工具参数、文件路径、Google OAuth 令牌或 CPA 客户端 Key 原文**。
+- CPAMP 可以按它自己的价格表显示估算，不是 Google 账单。已经经 CPA 并被 CPAMP 采集的同一流量，**不要再次导入**；网关原生事件与本地事件不保证互相去重。
+- 读只读 SQLite 及其 WAL；跳过最近还在写入的库和已知进行中的步骤。无有效用量/时间戳的记录不凑数。字段映射依据提供的 SQLite/Protobuf 原型，AGY 升级改变格式可能需要更新解析；不支持只有加密文件、JSONL 或没有这些表的历史目录。
+- 批量调用 [CPAMP 用量导入](https://github.com/cpamp-hq/cpamp/blob/main/apps/manager-server/internal/http/controller/usage/handler.go)；同一来源的稳定事件哈希和本地 SQLite 状态用于断点恢复。只有完整导入或 CPAMP 识别为已有记录后才记账。HTTP 出错会退避重试；已扫过且主库/WAL 都没变的文件不会重新打开。请勿为同一批历史轮换归属 Key 后再次回填（哈希会变）。
+- 日常用 Linux 可看 `journalctl --user -u agy-cpamp-sync -f`。如需单次手动同步，先停常驻，然后用 `node sync.mjs`；排查时先用 `--dry-run`。Dry run 不查远端或本地已上传状态，输出的是符合条件的候选总数。若出现持续 `unreadable`，检查权限、数据库格式和 AGY 版本。
+
+## 开发
+
+```bash
+npm test
+```
+
+不依赖外部 npm 包。测试用合成数据，不访问真实账号或 CPAMP 实例。
+
+MIT
