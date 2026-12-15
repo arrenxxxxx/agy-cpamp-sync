@@ -4,6 +4,7 @@ import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, renameSync, 
 import { homedir, platform, userInfo } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { wizard } from './wizard.mjs';
 import { config } from './sync.mjs';
 const system=platform(), home=homedir();
 const root=join(home,'.config','agy-cpamp-sync');
@@ -46,17 +47,10 @@ try {
     else run('launchctl',['bootout','gui/'+uid+'/'+label]);
     console.log('Service stopped. Config and sync state retained.');
   } else if (mode==='install') {
-    const parts=[];
-    for await(const chunk of process.stdin) parts.push(chunk);
-    const lines=Buffer.concat(parts).toString('utf8').split('\n');
-    if(lines.length!==8 || lines.at(-1)!=='') throw Error('expected setup input from setup.sh');
-    const keys=['CPAMP_HOST','CPAMP_ADMIN_KEY','CPAMP_CLIENT_API_KEY','AGY_ACCOUNT_EMAIL','AGY_DB_DIRS','AGY_SINCE','CPAMP_CLIENT_API_KEY_HASH'];
-    const data=Object.fromEntries(keys.map((k,i)=>[k,lines[i]]).filter(([,v])=>v!==''));
+    const data = await wizard(cfg,state);
+    if (!data) process.exit(0);
     const c=config(data);
     if (!c.dirs.some(existsSync)) throw Error('no AGY directory found; supply the absolute conversation directory');
-    // Persist the attribution hash, never the real CPA client key.
-    delete data.CPAMP_CLIENT_API_KEY;
-    data.CPAMP_CLIENT_API_KEY_HASH=c.apiHash;
     setupSecret(root);
     setupSecret(app);
     for(const name of ['sync.mjs','metadata.mjs']) {
@@ -78,6 +72,6 @@ try {
         '</dict></plist>\n');
       run('launchctl',['bootstrap','gui/'+uid,plist]);
     }
-    console.log('Installed and started. To check it, run: bash setup.sh status');
+    console.log('\n  ✓ 已安装并启动同步服务，每 '+c.interval+' 秒检查增量。\n  查看状态  npx agy-cpamp-sync status');
   } else throw Error('usage: bash setup.sh [status|uninstall]');
 } catch(e) { console.error('Setup: '+e.message);process.exitCode=1; }

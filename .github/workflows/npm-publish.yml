@@ -34,6 +34,8 @@ jobs:
             exit 1
           }
       - run: npm test
+      - name: Verify interactive setup with mock service commands
+        run: python3 test/setup-pty.py
       - run: npm pack --dry-run
 
   publish:
