@@ -99,7 +99,7 @@ export function panel(service, c, report, legacy, color=false) {
   ];
   if (active) lines.push('  正在扫描    '+time(active)+' 开始');
   if (report?.failure && !last?.reason) lines.push('  上次异常    '+time(report.failure.at)+'  ·  '+report.failure.reason);
-  if (legacy) lines.push(paint('33','  旧版后台未记录同步状态。运行 npx agy-cpamp-sync@latest setup 并确认后升级，届时会立即同步。'));
+  if (legacy) lines.push(paint('33','  旧版后台未记录同步状态。运行 npx agy-cpamp-sync@latest update 沿用原配置升级。运行中的服务会重启并立即扫描。'));
   else if (service.running && !current) lines.push('  暂无当前进程的状态记录。');
   lines.push('\n  '+paint('1','配置摘要'));
   if (c) {

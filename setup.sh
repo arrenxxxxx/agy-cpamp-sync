@@ -4,7 +4,7 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
 command -v node >/dev/null || { echo '需要 Node.js 22.13.0+' >&2; exit 1; }
 node runtime.mjs
 if (( $# > 0 )); then
-  [[ $# = 1 && ( $1 = status || $1 = uninstall ) ]] || { echo '用法：bash setup.sh [status|uninstall]' >&2; exit 2; }
+  [[ $# = 1 && ( $1 = update || $1 = status || $1 = uninstall ) ]] || { echo '用法：bash setup.sh [update|status|uninstall]' >&2; exit 2; }
   exec node setup.mjs "$1"
 fi
 exec node setup.mjs install

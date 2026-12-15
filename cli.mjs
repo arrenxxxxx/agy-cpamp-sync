@@ -11,8 +11,8 @@ function exec(bin, entry, argv) {
 }
 
 if (!command || ['-h', '--help', 'help'].includes(command)) {
-  console.log('agy-cpamp-sync setup | status | uninstall | dry-run | sync');
-} else if (['setup', 'status', 'uninstall'].includes(command) && args.length === 0) {
+  console.log('agy-cpamp-sync setup | update | status | uninstall | dry-run | sync');
+} else if (['setup', 'update', 'status', 'uninstall'].includes(command) && args.length === 0) {
   if (!['linux', 'darwin'].includes(process.platform)) {
     console.error('Automatic service setup supports Linux and macOS.');
     process.exitCode = 1;
@@ -29,6 +29,6 @@ if (!command || ['-h', '--help', 'help'].includes(command)) {
     exec(process.execPath, './sync.mjs', command === 'dry-run' ? ['--dry-run', ...args] : args);
   }
 } else {
-  console.error('Usage: agy-cpamp-sync setup | status | uninstall | dry-run | sync');
+  console.error('Usage: agy-cpamp-sync setup | update | status | uninstall | dry-run | sync');
   process.exitCode = 2;
 }
