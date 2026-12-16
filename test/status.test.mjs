@@ -43,7 +43,7 @@ test('partial failure, backoff, idle cycles, restart and stop preserve accurate 
   assert.match(panel(running,c,data),/HTTP 401/);
   assert.match(panel(running,c,data),/新增 3.*重复 2/);
   assert.equal(readReport(path,'other'),null);
-  assert.equal(statSync(path).mode & 0o777,0o600);
+  if (process.platform !== 'win32') assert.equal(statSync(path).mode & 0o777,0o600);
   const restart=reporter(path,'scope');
   restart.start();
   restart.finish(idle,null,120);
