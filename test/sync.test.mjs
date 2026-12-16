@@ -44,7 +44,7 @@ async function endpoint(t,answer) {
 const run=(args)=>new Promise((r,j)=>{
   const child=spawn(process.execPath,args,{stdio:['ignore','pipe','pipe']});
   let out='',err='';child.stdout.on('data',d=>out+=d);child.stderr.on('data',d=>err+=d);
-  child.on('error',j);child.on('exit',code=>r({out,err,code}));
+  child.on('error',j);child.on('close',code=>r({out,err,code}));
 });
 test('CLI dry run and upload: privacy, stable hash, token arithmetic, and incremental reread',async t=>{
   const f=fixture(t);
@@ -54,7 +54,7 @@ test('CLI dry run and upload: privacy, stable hash, token arithmetic, and increm
   const dry=await run([resolve('cli.mjs'),'dry-run',...args.slice(1)]);
   assert.equal(dry.code,0,dry.err);assert.match(dry.out,/"pending":1/);
   assert.equal(ep.calls.length,0);assert.equal(existsSync(f.statePath),false);
-  assert.equal((await run(args)).code,0);
+  const first=await run(args); assert.equal(first.code,0,first.err || first.out);
   const [call]=ep.calls, event=JSON.parse(call.raw);
   assert.equal(call.url,'/v0/management/usage/import');assert.equal(call.auth,'Bearer mock-admin-secret');
   assert.equal(event.event_hash,hash('antigravity|'+hash('mock-client-secret')+'|test-session|1|response-secret-metadata'));
@@ -66,6 +66,19 @@ test('CLI dry run and upload: privacy, stable hash, token arithmetic, and increm
   const db=new DatabaseSync(f.path);db.prepare('INSERT INTO gen_metadata VALUES (?,?)').run(2,proto);db.close();
   const result=await scan(config(env(ep.url,f.dir)),{statePath:f.statePath,grace:-100000});
   assert.equal(result.added,1);assert.equal(ep.calls.length,2);assert.notEqual(JSON.parse(ep.calls[1].raw).event_hash,event.event_hash);
+});
+test('database scans across SQLite page boundaries without skipping records',async t=>{
+  const f=fixture(t);
+  const db=new DatabaseSync(f.path);
+  db.exec('BEGIN');
+  const insert=db.prepare('INSERT INTO gen_metadata VALUES (?,?)');
+  for(let i=2;i<=257;i++) insert.run(i,proto);
+  db.exec('COMMIT');
+  db.close();
+  const c=config(env('http://127.0.0.1:1',f.dir));
+  const result=await scan(c,{dry:true,grace:0});
+  assert.equal(result.pending,257);
+  assert.equal(result.unreadable,0);
 });
 test('partial success and network-like HTTP errors do not acknowledge; duplicate retry succeeds',async t=>{
   const f=fixture(t);let n=0;
