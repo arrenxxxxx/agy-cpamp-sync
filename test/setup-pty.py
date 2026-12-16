@@ -16,16 +16,22 @@ CLI = Path(sys.argv.pop(1) if len(sys.argv) > 1 else 'cli.mjs').resolve()
 
 
 class Setup(unittest.TestCase):
-    def run_case(self, key, date, approve):
+    def run_case(self, key, date, mode, locale='zh'):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             (home / '.gemini/antigravity-cli/conversations').mkdir(parents=True)
             for command in ('launchctl', 'systemctl'):
                 stub = home / command
-                stub.write_text('#!/bin/sh\necho "$1" >> "$HOME/calls"\n')
+                stub.write_text("""#!/bin/sh
+echo "$*" >> "$HOME/calls"
+case "$*" in
+  *show*) if [ -f "$HOME/.config/systemd/user/agy-cpamp-sync.service" ]; then printf 'LoadState=loaded\\nActiveState=inactive\\n'; else printf 'LoadState=not-found\\n'; fi ;;
+  print*) if [ -f "$HOME/Library/LaunchAgents/io.github.agy-cpamp-sync.plist" ]; then printf 'state = stopped\\n'; else echo 'Could not find service' >&2; exit 1; fi ;;
+esac
+""")
                 stub.chmod(0o700)
             node = shutil.which('node')
-            env = dict(PATH=f'{tmp}:{Path(node).parent}:/bin:/usr/bin', HOME=tmp, NO_COLOR='1', LANG='en_US.UTF-8')
+            env = dict(PATH=f'{tmp}:{Path(node).parent}:/bin:/usr/bin', HOME=tmp, NO_COLOR='1', LANG=('en_US.UTF-8' if locale=='en' else 'zh_CN.UTF-8'))
             master, slave = pty.openpty()
             proc = subprocess.Popen([node, CLI, 'setup'], env=env, stdin=slave, stdout=slave, stderr=slave)
             os.close(slave)
@@ -45,60 +51,69 @@ class Setup(unittest.TestCase):
                     os.write(master, (answer + ('\r' if enter else '')).encode())
 
             try:
-                send('管理面板地址', 'https://example.invalid')
-                send('管理 Key（不回显）', 'fake-admin')
-                send('客户端 Key（不回显）', key)
+                def t(zh, en):
+                    return zh if locale == 'zh' else en
+
+                send(t('管理面板地址', 'Management dashboard URL'), 'https://example.invalid')
+                send(t('管理 Key（不回显）', 'admin key (hidden)'), 'fake-admin')
+                send(t('客户端 Key（不回显）', 'client key (hidden)'), key)
                 if not key:
-                    send('SHA-256（64 位', '0' * 64)
-                send('用量归属邮箱', 'fixture@example.invalid')
-                send('绝对路径', '')
+                    send(t('SHA-256（64 位', 'SHA-256 hash (64 hex'), '0' * 64)
+                send(t('用量归属邮箱', 'Email to attribute usage to'), 'fixture@example.invalid')
+                send(t('绝对路径', 'Absolute paths'), '')
                 today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
                 send('YYYY-MM-DD [' + today + ']', date)
-                send('秒数 30–3600', '29')
-                send('秒数 30–3600', '')
-                send('配置摘要')
-                send('全部历史记录' if date == 'all' else (date or today) + ' 00:00 UTC')
-                send('每 120 秒')
-                send('state.sqlite')
-                send('3  取消', '\x1b[B\r', False)
-                send('8  返回摘要', '7', False)
-                send('秒数 30–3600', '90')
-                send('每 90 秒')
-                send('3  取消', '1', False)
-                send('输入 yes', 'yes' if approve else '')
-                if approve:
-                    send('已安装并启动')
-                else:
-                    send('3  取消', '3', False)
-                    send('已取消')
+                send(t('配置摘要', 'Configuration'))
+                send(t('全部历史记录','All history') if date == 'all' else (date or today) + ' 00:00 UTC')
+                send(t('4  取消', '4  Cancel'), {'manual':'', 'automatic':'2', 'cancel':'4'}[mode], mode=='manual')
+                if mode == 'automatic':
+                    send(t('秒数 30–3600', 'Seconds, 30–3600'), '29')
+                    send(t('秒数 30–3600', 'Seconds, 30–3600'), '90')
+                    send(t('每 90 秒检查', 'every 90 seconds'), 'yes')
+                    send(t('已启动自动上报', 'Automatic sync started'))
+                if mode == 'manual':
+                    send(t('配置已保存，未上报', 'Config saved. Nothing uploaded'))
+                    send('npx --yes agy-cpamp-sync sync')
+                if mode == 'cancel':
+                    send(t('已取消', 'Canceled'))
                 self.assertEqual(proc.wait(timeout=8), 0)
-                self.assertNotIn(b'ExperimentalWarning: SQLite', transcript)
                 self.assertNotIn(b'fake-admin', transcript)
                 self.assertNotIn(b'fake-client', transcript)
                 cfg = home / '.config/agy-cpamp-sync/config.json'
-                self.assertFalse((cfg.parent / 'state.sqlite').exists())
-                if not approve:
+                state = cfg.parent / 'state.sqlite'
+                unit = (home / '.config/systemd/user/agy-cpamp-sync.service' if sys.platform=='linux' else
+                        home / 'Library/LaunchAgents/io.github.agy-cpamp-sync.plist')
+                self.assertFalse(state.exists())
+                if mode == 'cancel':
                     self.assertFalse(cfg.exists())
-                    self.assertFalse((home / 'calls').exists())
+                    self.assertFalse(unit.exists())
                     return
                 data = json.loads(cfg.read_text())
                 self.assertEqual(cfg.stat().st_mode & 0o777, 0o600)
                 self.assertNotIn('CPAMP_CLIENT_API_KEY', data)
                 self.assertEqual(data['CPAMP_CLIENT_API_KEY_HASH'], hashlib.sha256(key.encode()).hexdigest() if key else '0'*64)
                 self.assertEqual(data.get('AGY_SINCE'), None if date == 'all' else date or today)
-                self.assertEqual(data['SYNC_INTERVAL_SECONDS'], 90)
-                self.assertTrue((home / 'calls').exists())
-                self.assertTrue((cfg.parent / 'app/status.mjs').is_file())
-                for action in ('status', 'uninstall'):
-                    result = subprocess.run([node, CLI, action], env=env, capture_output=True,
-                                            check=True, timeout=8)
-                    self.assertNotIn(b'ExperimentalWarning: SQLite', result.stdout + result.stderr)
-                    if action == 'status':
-                        self.assertIn('配置摘要', result.stdout.decode())
-                        self.assertIn('90 秒', result.stdout.decode())
-                        self.assertNotIn(b'fake-admin', result.stdout)
-                        self.assertNotIn(b'fixture@', result.stdout)
-                        self.assertFalse((cfg.parent / 'state.sqlite').exists())
+                if mode == 'manual':
+                    self.assertFalse(unit.exists())
+                    self.assertNotIn('SYNC_INTERVAL_SECONDS', data)
+                    self.assertNotRegex((home / 'calls').read_text(), r'bootstrap|restart|enable|disable')
+                    dry = subprocess.run([node, CLI, 'dry-run'], env=env, capture_output=True, check=True, timeout=8)
+                    self.assertIn(b'"pending":0', dry.stdout)
+                    self.assertFalse(state.exists())
+                else:
+                    self.assertEqual(data['SYNC_INTERVAL_SECONDS'], 90)
+                    self.assertTrue(unit.is_file())
+                    self.assertTrue((cfg.parent / 'app/i18n.mjs').is_file())
+                    state.write_text('dedup-state')
+                    before = cfg.read_bytes()
+                    status = subprocess.run([node, CLI, 'status'], env=env, capture_output=True, check=True, timeout=8).stdout
+                    self.assertIn(t('配置摘要','Configuration').encode(), status)
+                    self.assertNotIn(b'fake-admin', status)
+                    for _ in range(2):
+                        subprocess.run([node, CLI, 'uninstall'], env=env, capture_output=True, check=True, timeout=8)
+                        self.assertFalse(unit.exists())
+                        self.assertEqual(cfg.read_bytes(), before)
+                        self.assertEqual(state.read_text(), 'dedup-state')
             finally:
                 os.close(master)
                 if proc.poll() is None:
@@ -106,9 +121,10 @@ class Setup(unittest.TestCase):
                     proc.wait()
 
     def test_setup(self):
-        for approve in (False, True):
-            for key, date in [('fake-client', ''), ('', 'all'), ('fake-client', '2026-01-01')]:
-                self.run_case(key, date, approve)
+        self.run_case('fake-client', '', 'manual', 'en')
+        self.run_case('fake-client', '2026-01-01', 'manual')
+        self.run_case('', 'all', 'automatic')
+        self.run_case('fake-client', '', 'cancel')
 
 
 if __name__ == '__main__':

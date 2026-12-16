@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { panel, readReport, reporter, serviceInfo } from '../status.mjs';
 
+process.env.AGY_LANG='zh';
 const c = {url:'https://panel.example/private/path', email:'fixture@example.invalid',
   interval:120, since:'2026-01-01', dirs:['/tmp/fake'], key:'example-secret'};
 const running = {running:true, label:'运行中', pid:process.pid};
@@ -16,7 +17,7 @@ test('parse the primary service only and discard raw environment and logs',()=>{
     ['darwin','domain = {\n  state = running\n  pid = 42\n  environment = {\nsecret\n}\n state = active\n}'],
   ]) {
     const svc=serviceInfo(system,{status:0,stdout});
-    assert.deepEqual(svc,{label:'运行中',running:true,pid:42});
+    assert.deepEqual(svc,{code:'running',label:'运行中',running:true,pid:42});
     const text=panel(svc,c,null,true);
     assert.match(text,/旧版后台/);
     assert.match(text,/120 秒/);
