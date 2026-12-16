@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { tr, language } from './i18n.mjs';
 import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, platform } from 'node:os';
@@ -243,12 +244,35 @@ export async function scan(c,{dry=false,statePath,grace=15_000,stats=emptyStats(
     return stats;
   } finally { state?.close(); }
 }
+const zhErrors = {
+  "interval must be 30–3600 seconds":"同步间隔须为 30–3600 秒",
+  "config must be a regular file":"配置必须为普通文件",
+  "config must have mode 600":"配置文件权限须为 600",
+  "CPAMP_HOST must be an explicit HTTPS URL":"CPAMP_HOST 必须是完整的 HTTPS 网址",
+  "use HTTPS, or HTTP on loopback only; no URL credentials, query, or fragment":"请使用 HTTPS（仅本机回环允许 HTTP），网址不能含登录信息、查询参数或片段",
+  "missing CPAMP_ADMIN_KEY":"缺少 CPAMP_ADMIN_KEY",
+  "set CPAMP_CLIENT_API_KEY or its 64-hex SHA-256":"请设置 CPAMP_CLIENT_API_KEY 或其 64 位十六进制 SHA-256",
+  "set a valid AGY_ACCOUNT_EMAIL":"请填写有效的 AGY_ACCOUNT_EMAIL",
+  "invalid AGY account label":"AGY 账号标识无效",
+  "AGY_DB_DIRS must contain absolute paths":"AGY_DB_DIRS 必须使用绝对路径",
+  "AGY_SINCE must be YYYY-MM-DD (UTC)":"AGY_SINCE 必须为 YYYY-MM-DD（UTC）",
+  "no AGY conversation directory found; set AGY_DB_DIRS":"找不到 AGY 对话目录，请设置 AGY_DB_DIRS",
+  "CPAMP connection failed or timed out (redirects disabled)":"连接 CPAMP 失败或超时（不跟随重定向）",
+  "CPAMP returned an invalid import receipt":"CPAMP 返回的导入回执无效",
+  "CPAMP did not acknowledge the full batch; local state not advanced":"CPAMP 未确认整批数据，未更新本地去重状态",
+  "specified config file not found":"找不到指定的配置文件"
+};
+function displayError(error) {
+  if (language()!=='zh') return error.message;
+  const http=/^CPAMP import HTTP (\d{3})$/.exec(error.message);
+  return http ? 'CPAMP 导入失败：HTTP '+http[1] : Object.hasOwn(zhErrors,error.message) ? zhErrors[error.message] : error.message;
+}
 async function main() {
   const { values:v } = parseArgs({ options:{
     config:{type:'string'}, state:{type:'string'}, 'dry-run':{type:'boolean'},
     watch:{type:'boolean'}, help:{type:'boolean'},
   }});
-  if (v.help) return console.log('Usage: node sync.mjs [--dry-run | --watch] [--config FILE] [--state FILE]\nWith no flags: run one upload pass. Dry-run makes no requests and writes no state.');
+  if (v.help) return console.log(tr("用法：node sync.mjs [--dry-run | --watch] [--config FILE] [--state FILE]\n不带参数时上报一次。Dry-run 不发送请求，也不写入状态。","Usage: node sync.mjs [--dry-run | --watch] [--config FILE] [--state FILE]\nWith no flags: run one upload pass. Dry-run makes no requests and writes no state."));
   if (v.watch && v['dry-run']) throw Error('use --dry-run without --watch');
   const configPath=resolve(v.config||join(userRoot,'config.json'));
   let file={};
@@ -266,13 +290,18 @@ async function main() {
     report?.start();
     try {
       await scan(c,{dry:v['dry-run'],statePath,stats});
-      if (!v.watch || stats.pending || stats.unreadable) log(JSON.stringify(stats));
+      if (!v.watch && process.stdout.isTTY) {
+        if (v['dry-run']) console.log(tr('预览：'+stats.pending+' 条候选记录，未上报。','Preview: '+stats.pending+' candidate records. Nothing uploaded.'));
+        else if (stats.added || stats.duplicates) console.log(tr('上报完成：新增 '+stats.added+' 条，重复 '+stats.duplicates+' 条。','Sync complete: '+stats.added+' added, '+stats.duplicates+' duplicates.'));
+        else console.log(tr('没有新增用量。','No new usage.'));
+        if (stats.unreadable) console.error(tr('有 '+stats.unreadable+' 个数据库无法读取。',stats.unreadable+' databases could not be read.'));
+      } else if (!v.watch || stats.pending || stats.unreadable) log(JSON.stringify(stats));
       if (!v.watch && stats.unreadable) process.exitCode=2;
       wait=c.interval;
     } catch(e) {
       if (!v.watch) throw e;
       failure=e;
-      log(e.message);
+      log(displayError(e));
       wait=Math.min(3600,wait*2);
     }
     report?.finish(stats,failure,stopped ? 0 : wait);
@@ -280,5 +309,5 @@ async function main() {
   } while (v.watch && !stopped);
 }
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href===import.meta.url) {
-  main().catch(e=>{console.error('AGY Sync: '+e.message);process.exitCode=1;});
+  main().catch(e=>{console.error('AGY Sync: '+displayError(e));process.exitCode=1;});
 }

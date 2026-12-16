@@ -1,30 +1,35 @@
 # AGY → CPAMP Sync
 
+**Quick start (English):** Run `npx --yes agy-cpamp-sync setup`. Manual mode saves configuration only; run `npx --yes agy-cpamp-sync sync` to upload once. Automatic mode (Linux/macOS) starts syncing immediately, checks for new usage periodically, and resumes at login. Run `npx --yes agy-cpamp-sync uninstall` to stop automatic sync and remove its startup entry without deleting your config or dedup state. Set `AGY_LANG=en` to force English.
+
 把 Google Antigravity CLI 本机记录中的**模型用量统计**增量写到自己的 [CPAMP](https://github.com/cpamp-hq/cpamp)。不调用模型、不改 AGY 数据库、不上传对话正文。独立项目，不需要 Fork 或修改 CPAMP。
 
 ## 运行
 
-需要 Node.js 22.13.0 或更高版本。实际扫描时部分 Node 版本会提示内置 SQLite 仍处于实验阶段。安装和查看状态时不会加载 SQLite。在平时运行 AGY 的 Linux 或 Mac 上，用普通账户执行：
+需要 Node.js 22.13.0 或更高版本。实际扫描时部分 Node 版本会提示内置 SQLite 仍处于实验阶段。安装和查看状态时不会加载 SQLite。在平时运行 AGY 的电脑上，用普通账户执行：
 
 ```bash
 npx --yes agy-cpamp-sync setup
 ```
 
-安装向导会逐项检查输入，最后显示配置摘要。用 ↑ / ↓ 和回车选择操作，也可以按数字直接选择。选「修改配置」可单独修改一项。选「安装并启动」并输入 `yes` 后才会写入配置并启动服务。确认前按 Ctrl+C 或在摘要页取消，已有配置和服务保持原样。
+安装向导会逐项检查输入，最后显示配置摘要。用 ↑ / ↓ 和回车选择操作，也可以按数字直接选择。选「修改配置」可单独修改一项。默认选「保存配置 · 手动上报」；选择「配置并启动 · 自动上报」后，还需确认检查间隔并输入 `yes` 才会启动服务。确认前按 Ctrl+C 或在摘要页取消，已有配置和服务保持原样。
 
-- **首次同步**会立即扫描。默认从当天 UTC 零点开始，选 `all` 会回填全部历史。确认前请检查账号、目标地址和回填日期，避免重复统计。
-- **后续同步**默认每轮结束后等 120 秒再检查，安装时可改为 30–3600 秒。没有新增用量时不会发送导入请求。网络出错会延长重试间隔。
-- **本机文件**位于 `~/.config/agy-cpamp-sync/`。配置文件 `config.json` 权限为 `0600`，管理 Key 以明文保存在其中，客户端 Key 只保存 SHA-256。增量状态保存在 `state.sqlite`，运行脚本位于 `app/`。
+- **首次上报**：手动模式执行 `sync` 时扫描；自动模式在服务启动时扫描。默认从当天 UTC 零点开始，选 `all` 会回填全部历史。确认前请检查账号、目标地址和回填日期，避免重复统计。
+- **自动模式**默认每轮结束后等 120 秒再检查，安装时可改为 30–3600 秒。没有新增用量时不会发送导入请求。网络出错会延长重试间隔。
+- **本机文件**位于 `~/.config/agy-cpamp-sync/`。POSIX 上配置文件 `config.json` 的权限为 `0600`，管理 Key 以明文保存在其中，客户端 Key 只保存 SHA-256。增量状态保存在 `state.sqlite`，自动模式的后台程序位于 `app/`。
 
-不需要克隆项目或安装 Git。装好后是本机服务在运行，不依赖 npx 缓存。也可以下载源码后运行：
+不需要克隆项目或安装 Git。自动模式启动后是本机服务在运行，不依赖 npx 缓存。也可以下载源码后运行：
 
 ```bash
 node sync.mjs --dry-run     # 可选：只统计候选条数，不联网、不写状态
-bash setup.sh               # 填几项信息，安装并启动用户级服务
+bash setup.sh               # 配置向导，默认手动；可选自动上报
 bash setup.sh status
 ```
 
-Linux 使用 systemd 用户服务，macOS 使用 LaunchAgent，登录后自动运行；这不等于电脑关机或休眠后还能运行。Windows 暂不提供一键常驻安装器，可手动使用 `node sync.mjs --watch --config 路径`。安装目录可独立于源码目录，停止服务用 `bash setup.sh uninstall`，保留同步状态与配置。
+- **手动上报（默认）**：只保存配置，不扫描、不上传、不开后台。需要上报时运行 `npx --yes agy-cpamp-sync sync`，执行一轮后退出。运行 `npx --yes agy-cpamp-sync dry-run` 可预览，不上传、不写入去重状态。
+- **自动上报（Linux/macOS）**：确认后立即扫描并上报增量，关闭终端后也可继续运行；默认每 120 秒检查一次，下次登录时会自动启动。不等于关机或休眠后仍可运行。Linux 使用 systemd 用户服务，macOS 使用 LaunchAgent。
+- **切回手动**：已有配置无需重填，运行 `npx --yes agy-cpamp-sync uninstall` 停止后台并移除登录启动项。配置和去重状态保留，此后按需运行 `sync`。
+- Windows 可运行 `setup` 配置手动模式；不提供后台启动项安装。中文和英文按系统语言显示，也可设置 `AGY_LANG=zh` 或 `AGY_LANG=en` 覆盖（PowerShell 例：`$env:AGY_LANG = 'en'`）。
 
 | 配置 | 用途 |
 | --- | --- |
@@ -36,7 +41,7 @@ Linux 使用 systemd 用户服务，macOS 使用 LaunchAgent，登录后自动�
 | `AGY_SINCE` | UTC 起始日期 `YYYY-MM-DD`。安装默认从当天 UTC 零点回填；明确输入 `all` 才回填全部。 |
 | `SYNC_INTERVAL_SECONDS` | 默认 120 秒，支持 30–3600。 |
 
-Linux/macOS 安装配置保存在 `~/.config/agy-cpamp-sync/config.json`。非交互运行可通过 `--config` 指定 JSON 对象（键见上表；POSIX 权限设为 `600`），也可用同名环境变量覆盖。Windows 请把配置置于仅当前账户可读的目录。需要每台设备分别安装；不要给多个 AGY 账号混用同一个数据目录和邮箱。
+配置保存在 `~/.config/agy-cpamp-sync/config.json`。非交互运行可通过 `--config` 指定 JSON 对象（键见上表；POSIX 权限设为 `600`），也可用同名环境变量覆盖。Windows 请使用仅当前账户可读的目录。需要每台设备分别安装；不要给多个 AGY 账号混用同一个数据目录和邮箱。
 
 ## 查看同步状态
 
@@ -55,7 +60,7 @@ npx --yes agy-cpamp-sync@latest status
 npx --yes agy-cpamp-sync@latest update
 ```
 
-首次安装或修改配置用 `setup`。日常升级用 `update`，无需重新填写管理 Key、账号、回填日期或同步间隔。它仅替换有变化的后台脚本，保留配置、增量状态与服务注册。版本内容相同时不会重启。后台正在运行时会重启并立即做一次增量扫描，已停用的服务保持停用。旧版没有记录的时间与失败原因无法补回。只想查看信息时用 `status`。
+首次安装或修改配置用 `setup`。手动模式无需更新后台；自动模式日常升级用 `update`，无需重新填写管理 Key、账号、回填日期或同步间隔。它仅替换有变化的后台脚本，保留配置、增量状态与服务注册。版本内容相同时不会重启。后台正在运行时会重启并立即做一次增量扫描，已停用的服务保持停用。旧版没有记录的时间与失败原因无法补回。只想查看信息时用 `status`。
 
 ## 统计口径与隐私
 

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import './runtime.mjs';
+import { tr } from './i18n.mjs';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -12,13 +13,11 @@ function exec(bin, entry, argv) {
 
 if (!command || ['-h', '--help', 'help'].includes(command)) {
   console.log('agy-cpamp-sync setup | update | status | uninstall | dry-run | sync');
+  console.log(tr('  setup      保存配置，默认手动；也可选择后台自动上报。','  setup      Save config for manual sync (default), or opt in to background sync.'));
+  console.log(tr('  sync       上报一次后退出。','  sync       Upload once and exit.'));
+  console.log(tr('  uninstall  移除后台启动项，保留配置和去重状态。','  uninstall  Remove background startup; keep config and dedup state.'));
 } else if (['setup', 'update', 'status', 'uninstall'].includes(command) && args.length === 0) {
-  if (!['linux', 'darwin'].includes(process.platform)) {
-    console.error('Automatic service setup supports Linux and macOS.');
-    process.exitCode = 1;
-  } else {
-    exec('bash', './setup.sh', command === 'setup' ? [] : [command]);
-  }
+  exec(process.execPath, './setup.mjs', [command === 'setup' ? 'install' : command]);
 } else if (['dry-run', 'sync'].includes(command)) {
   // Only documented sync options are accepted; dry-run cannot become a background watcher.
   const allowed = new Set(['--config', '--state']);
