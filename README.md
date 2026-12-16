@@ -21,15 +21,15 @@ npx --yes agy-cpamp-sync setup
 不需要克隆项目或安装 Git。自动模式启动后是本机服务在运行，不依赖 npx 缓存。也可以下载源码后运行：
 
 ```bash
-node sync.mjs --dry-run     # 可选：只统计候选条数，不联网、不写状态
+node sync.mjs --preview     # 可选：按模型和思考等级预览待发量，不联网、不写状态
 bash setup.sh               # 配置向导，默认手动；可选自动上报
 bash setup.sh status
 ```
 
-- **手动上报（默认）**：只保存配置，不扫描、不上传、不开后台。需要上报时运行 `npx --yes agy-cpamp-sync sync`，执行一轮后退出。运行 `npx --yes agy-cpamp-sync dry-run` 可预览，不上传、不写入去重状态。
+- **手动上报（默认）**：只保存配置，不扫描、不上传、不开后台。需要上报时运行 `npx --yes agy-cpamp-sync sync`，执行一轮后退出。运行 `npx --yes agy-cpamp-sync preview` 按模型和思考等级汇总本轮待发送条数：只读本机去重状态，不上传、不写入，也不检查 CPAMP 端是否已有记录。
 - **自动上报（Linux/macOS）**：确认后立即扫描并上报增量，关闭终端后也可继续运行；默认每 120 秒检查一次，下次登录时会自动启动。不等于关机或休眠后仍可运行。Linux 使用 systemd 用户服务，macOS 使用 LaunchAgent。
 - **切回手动**：已有配置无需重填，运行 `npx --yes agy-cpamp-sync uninstall` 停止后台并移除登录启动项。配置和去重状态保留，此后按需运行 `sync`。
-- Windows 可运行 `setup` 配置手动模式；不提供后台启动项安装。中文和英文按系统语言显示，也可设置 `AGY_LANG=zh` 或 `AGY_LANG=en` 覆盖（PowerShell 例：`$env:AGY_LANG = 'en'`）。
+- Windows 可运行 `setup` 配置手动模式；不提供后台启动项安装。为避免文件时间戳未及时更新导致漏扫，Windows 会重新检查已停止写入的库，只发本地尚未确认的事件。中文和英文按系统语言显示，也可设置 `AGY_LANG=zh` 或 `AGY_LANG=en` 覆盖（PowerShell 例：`$env:AGY_LANG = 'en'`）。
 
 | 配置 | 用途 |
 | --- | --- |
@@ -71,7 +71,7 @@ npx --yes agy-cpamp-sync@latest update
 - CPAMP 可以按它自己的价格表显示估算，不是 Google 账单。已经经 CPA 并被 CPAMP 采集的同一流量，**不要再次导入**；网关原生事件与本地事件不保证互相去重。
 - 读只读 SQLite 及其 WAL；跳过最近还在写入的库和已知进行中的步骤。无有效用量/时间戳的记录不凑数。字段映射依据提供的 SQLite/Protobuf 原型，AGY 升级改变格式可能需要更新解析；不支持只有加密文件、JSONL 或没有这些表的历史目录。
 - 批量调用 [CPAMP 用量导入](https://github.com/cpamp-hq/cpamp/blob/main/apps/manager-server/internal/http/controller/usage/handler.go)；同一来源的稳定事件哈希和本地 SQLite 状态用于断点恢复。只有完整导入或 CPAMP 识别为已有记录后才记账。HTTP 出错会退避重试；已扫过且主库/WAL 都没变的文件不会重新打开。请勿为同一批历史轮换归属 Key 后再次回填（哈希会变）。
-- 日常用 Linux 可看 `journalctl --user -u agy-cpamp-sync -f`。如需单次手动同步，先停常驻，然后用 `node sync.mjs`；排查时先用 `--dry-run`。Dry run 不查远端或本地已上传状态，输出的是符合条件的候选总数。若出现持续 `unreadable`，检查权限、数据库格式和 AGY 版本。
+- 日常用 Linux 可看 `journalctl --user -u agy-cpamp-sync -f`。如需单次手动同步，先停常驻，然后用 `node sync.mjs`；排查时先用 `preview`（源码用 `--preview`）。旧的 `dry-run`（源码用 `--dry-run`）仍是兼容别名。若出现持续 `unreadable`，检查权限、数据库格式和 AGY 版本。
 
 ## 开发
 

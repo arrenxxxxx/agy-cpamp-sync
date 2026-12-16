@@ -1,6 +1,8 @@
 name: npm release
 
 on:
+  pull_request:
+    branches: [main]
   push:
     branches: [main]
     tags: ['v*']
@@ -14,7 +16,8 @@ jobs:
       fail-fast: false
       matrix:
         node: ['22.13.0', '24']
-    runs-on: ubuntu-latest
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -26,6 +29,7 @@ jobs:
           package-manager-cache: false
       - name: Validate release tag
         if: github.ref_type == 'tag'
+        shell: bash
         run: |
           git merge-base --is-ancestor HEAD origin/main
           version="$(node -p "require('./package.json').version")"
@@ -35,6 +39,7 @@ jobs:
           }
       - run: npm test
       - name: Verify interactive setup with mock service commands
+        if: runner.os != 'Windows'
         run: python3 test/setup-pty.py
       - run: npm pack --dry-run
 

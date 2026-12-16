@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, existsSync, utimesSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, existsSync, readFileSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -62,10 +62,90 @@ test('CLI dry run and upload: privacy, stable hash, token arithmetic, and increm
   assert.deepEqual([event.model,event.reasoning_effort,event.input_tokens,event.output_tokens,event.reasoning_tokens,event.total_tokens,event.ttft_ms,event.latency_ms],
     ['gemini-fixture','high',50,12,3,62,120,1120]);
   assert.doesNotMatch(call.raw,/PRIVATE BODY|body sentinel|mock-client-secret|test-session|response-secret-metadata|mock-admin-secret/);
-  assert.match((await run(args)).out,/"unchanged":1/);
+  assert.match((await run(args)).out,process.platform==='win32' ? /"scanned":1/ : /"unchanged":1/);
+  assert.equal(ep.calls.length,1);
+  const stateBefore=readFileSync(f.statePath);
+  const previewAfter=await run([resolve('cli.mjs'),'dry-run',...args.slice(1)]);
+  assert.equal(previewAfter.code,0,previewAfter.err);
+  assert.match(previewAfter.out,/"pending":0/);
+  assert.deepEqual(readFileSync(f.statePath),stateBefore);
+  assert.equal(ep.calls.length,1);
   const db=new DatabaseSync(f.path);db.prepare('INSERT INTO gen_metadata VALUES (?,?)').run(2,proto);db.close();
   const result=await scan(config(env(ep.url,f.dir)),{statePath:f.statePath,grace:-100000});
   assert.equal(result.added,1);assert.equal(ep.calls.length,2);assert.notEqual(JSON.parse(ep.calls[1].raw).event_hash,event.event_hash);
+});
+test('preview groups multiple models and reasoning levels; dry-run remains an alias',async t=>{
+  const data=fixture(t);
+  const ep=await endpoint(t,(_req,res)=>res.end(JSON.stringify(reply(5))));
+  const source=new DatabaseSync(data.path);
+  source.exec('DELETE FROM gen_metadata');
+  const insert=source.prepare('INSERT INTO gen_metadata VALUES (?,?)');
+  const requests=[
+    ['gemini-4-neon','Gemini 4 Neon (High)'],
+    ['gemini-4-neon','Gemini 4 Neon (High)'],
+    ['gemini-4-neon','Gemini 4 Neon (Medium)'],
+    ['gemini-4-hydrogen','Gemini 4 Hydrogen'],
+    ['gemini-4-hydrogen','Gemini 4 Hydrogen (High)'],
+  ];
+  requests.forEach(([model,label],i)=>insert.run(i+1,b(1,usage,b(9,b(4,f(1,now))),b(19,model),b(21,label))));
+  source.close();
+  utimesSync(data.path,new Date(0),new Date(0));
+  const cfg=join(data.root,'config.json');
+  writeFileSync(cfg,JSON.stringify(env(ep.url,data.dir)),{mode:0o600});
+  const runCli=async command=>{
+    const result=await run([resolve('cli.mjs'),command,'--config',cfg,'--state',data.statePath]);
+    assert.equal(result.code,0,result.err);
+    return JSON.parse(result.out.slice(result.out.indexOf('{')));
+  };
+  const preview=await runCli('preview');
+  assert.equal(preview.pending,5);
+  assert.deepEqual(preview.groups,[
+    {model:'gemini-4-neon',reasoning_effort:'high',count:2},
+    {model:'gemini-4-hydrogen',reasoning_effort:null,count:1},
+    {model:'gemini-4-hydrogen',reasoning_effort:'high',count:1},
+    {model:'gemini-4-neon',reasoning_effort:'medium',count:1},
+  ]);
+  assert.deepEqual(await runCli('dry-run'),preview);
+  assert.equal(ep.calls.length,0);
+  assert.equal(existsSync(data.statePath),false);
+  assert.equal((await runCli('sync')).added,5);
+  assert.deepEqual((await runCli('preview')).groups,[]);
+  assert.equal(ep.calls.length,1);
+});
+function seedStamp(f,c,prefix) {
+  const s=statSync(f.path);
+  const stamp=prefix+JSON.stringify([[s.ino,s.size,s.mtimeMs,s.ctimeMs],null]);
+  const state=new DatabaseSync(f.statePath);
+  state.exec("CREATE TABLE sent (scope TEXT, hash TEXT, PRIMARY KEY(scope,hash)) WITHOUT ROWID; CREATE TABLE files (scope TEXT, path TEXT, stamp TEXT, PRIMARY KEY(scope,path)) WITHOUT ROWID;");
+  state.prepare('INSERT INTO files VALUES (?,?,?)').run(c.scope,f.path,stamp);
+  state.close();
+  if(process.platform!=='win32') chmodSync(f.statePath,0o600);
+}
+test('legacy file stamp cannot hide unconfirmed usage; recovery does not resubmit',async t=>{
+  const f=fixture(t);
+  const ep=await endpoint(t,(_req,res)=>res.end(JSON.stringify(reply(1))));
+  const c=config(env(ep.url,f.dir));
+  seedStamp(f,c,'');
+  const opts={statePath:f.statePath,grace:0};
+  assert.equal((await scan(c,{...opts,dry:true})).pending,1);
+  assert.equal(ep.calls.length,0);
+  assert.equal((await scan(c,opts)).added,1);
+  assert.equal((await scan(c,opts)).pending,0);
+  assert.equal(ep.calls.length,1);
+});
+test('Windows scan policy ignores even a current matching file stamp',async t=>{
+  const f=fixture(t);
+  const ep=await endpoint(t,(_req,res)=>res.end(JSON.stringify(reply(1))));
+  const c=config(env(ep.url,f.dir));
+  seedStamp(f,c,'scan-v2:');
+  const opts={statePath:f.statePath,grace:0,useFileCache:false};
+  assert.equal((await scan(c,{...opts,dry:true})).pending,1);
+  assert.equal(ep.calls.length,0);
+  assert.equal((await scan(c,opts)).added,1);
+  const out=await scan(c,opts);
+  assert.equal(out.scanned,1);
+  assert.equal(out.pending,0);
+  assert.equal(ep.calls.length,1);
 });
 test('database scans across SQLite page boundaries without skipping records',async t=>{
   const f=fixture(t);
@@ -92,7 +172,7 @@ test('partial success and network-like HTTP errors do not acknowledge; duplicate
   await assert.rejects(scan(c,f),/full batch/);
   await assert.rejects(scan(c,f),/HTTP 503/);
   assert.equal((await scan(c,f)).duplicates,1);
-  assert.equal((await scan(c,f)).unchanged,1);
+  assert.equal((await scan(c,f)).unchanged,process.platform==='win32' ? 0 : 1);
   assert.equal(ep.calls[0].raw,ep.calls[2].raw);
 });
 test('redirect does not forward credentials; unsafe origins are rejected',async t=>{
@@ -175,10 +255,9 @@ test('watch records a rejected mock batch with backoff and no secrets',async t=>
   const file=join(data.root,'config.json');
   writeFileSync(file,JSON.stringify(env(ep.url,data.dir)),{mode:0o600});
   const child=spawn(process.execPath,['sync.mjs','--watch','--config',file],{
-    env:{HOME:data.root},stdio:'ignore',
+    env:{...process.env,HOME:data.root,USERPROFILE:data.root},stdio:'ignore',
   });
   t.after(()=>child.kill());
-  const {readFileSync}=await import('node:fs');
   const path=data.statePath+'.status.json';
   for(let i=0;i<100;i++){
     if(existsSync(path)){

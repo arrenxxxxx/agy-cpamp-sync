@@ -195,7 +195,9 @@ export async function upload(c, events) {
   return ack;
 }
 const emptyStats = () => ({scanned:0,unchanged:0,active:0,pending:0,added:0,duplicates:0,unreadable:0});
-export async function scan(c,{dry=false,statePath,grace=15_000,stats=emptyStats()}={}) {
+export async function scan(c,{
+  dry=false,statePath,grace=15_000,stats=emptyStats(),useFileCache=platform()!=='win32',
+}={}) {
   // Setup and service management only need config(), not the SQLite runtime.
   const { DatabaseSync } = await import('node:sqlite');
   let state;
@@ -207,11 +209,22 @@ export async function scan(c,{dry=false,statePath,grace=15_000,stats=emptyStats(
       privateMode(statePath);
       state = new DatabaseSync(statePath);
       state.exec('PRAGMA busy_timeout=5000; CREATE TABLE IF NOT EXISTS sent (scope TEXT, hash TEXT, PRIMARY KEY(scope,hash)) WITHOUT ROWID; CREATE TABLE IF NOT EXISTS files (scope TEXT, path TEXT, stamp TEXT, PRIMARY KEY(scope,path)) WITHOUT ROWID;');
+    } else if (statePath && existsSync(statePath)) {
+      privateMode(statePath);
+      state = new DatabaseSync(statePath,{readOnly:true});
+      state.exec('PRAGMA busy_timeout=5000');
     }
-    const exists = state?.prepare('SELECT 1 FROM sent WHERE scope=? AND hash=?');
-    const mark = state?.prepare('INSERT OR IGNORE INTO sent VALUES (?,?)');
-    const getStamp = state?.prepare('SELECT stamp FROM files WHERE scope=? AND path=?');
-    const putStamp = state?.prepare('INSERT OR REPLACE INTO files VALUES (?,?,?)');
+    const hasTable = (name) => state?.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name);
+    const exists = hasTable('sent') ? state.prepare('SELECT 1 FROM sent WHERE scope=? AND hash=?') : null;
+    const mark = !dry ? state.prepare('INSERT OR IGNORE INTO sent VALUES (?,?)') : null;
+    // Windows file metadata can remain unchanged while SQLite still has write handles open.
+    // On Windows always read the quiet databases and trust event acknowledgements, not a cached file stamp.
+    // The format prefix invalidates stamps from older scanners without touching confirmed event IDs.
+    const cachePrefix = 'scan-v2:';
+    const getStamp = useFileCache && hasTable('files') ? state.prepare('SELECT stamp FROM files WHERE scope=? AND path=?') : null;
+    const putStamp = !dry && useFileCache ? state.prepare('INSERT OR REPLACE INTO files VALUES (?,?,?)') : null;
+    const previewSeen = dry ? new Set() : null;
+    const groups = dry ? new Map() : null;
     const dirs = [...new Set(c.dirs)].filter(existsSync);
     if (!dirs.length) throw Error('no AGY conversation directory found; set AGY_DB_DIRS');
     for (const dir of dirs) for (const entry of readdirSync(dir,{withFileTypes:true})) {
@@ -221,7 +234,7 @@ export async function scan(c,{dry=false,statePath,grace=15_000,stats=emptyStats(
       try {
         snapshot = sig(path);
         if (Date.now()-snapshot.mtime<grace) { stats.active++; continue; }
-        if (getStamp?.get(c.scope,path)?.stamp===snapshot.stamp) { stats.unchanged++; continue; }
+        if (getStamp?.get(c.scope,path)?.stamp===cachePrefix+snapshot.stamp) { stats.unchanged++; continue; }
         db = new DatabaseSync(path,{readOnly:true,allowExtension:false,enableDoubleQuotedStringLiterals:false});
         db.exec('PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=250; BEGIN');
         stats.scanned++;
@@ -241,18 +254,26 @@ export async function scan(c,{dry=false,statePath,grace=15_000,stats=emptyStats(
             batch=[];
           } catch(e) { uploadError=e; throw e; }
         }
-        for (const event of readEvents(db,path,c,h=>Boolean(exists?.get(c.scope,h)))) {
+        for (const event of readEvents(db,path,c,h=>Boolean(previewSeen?.has(h) || exists?.get(c.scope,h)))) {
           stats.pending++;
-          if (!dry) batch.push(event);
+          if (dry) {
+            previewSeen.add(event.event_hash);
+            const effort = event.reasoning_effort ?? null;
+            const key = JSON.stringify([event.model,effort]);
+            const group = groups.get(key);
+            if (group) group.count++;
+            else groups.set(key,{model:event.model,reasoning_effort:effort,count:1});
+          } else batch.push(event);
           if (batch.length>=100) await send();
         }
         await send();
-        if (snapshot.stamp===sig(path).stamp) putStamp?.run(c.scope,path,snapshot.stamp);
+        if (putStamp && snapshot.stamp===sig(path).stamp) putStamp.run(c.scope,path,cachePrefix+snapshot.stamp);
       } catch(e) {
         if (uploadError) throw uploadError;
         stats.unreadable++;
       } finally { db?.close(); }
     }
+    if (groups) stats.groups = [...groups.values()].sort((a,b)=>b.count-a.count || a.model.localeCompare(b.model,'en') || (a.reasoning_effort??'').localeCompare(b.reasoning_effort??'','en'));
     return stats;
   } finally { state?.close(); }
 }
@@ -281,16 +302,17 @@ function displayError(error) {
 }
 async function main() {
   const { values:v } = parseArgs({ options:{
-    config:{type:'string'}, state:{type:'string'}, 'dry-run':{type:'boolean'},
+    config:{type:'string'}, state:{type:'string'}, preview:{type:'boolean'}, 'dry-run':{type:'boolean'},
     watch:{type:'boolean'}, help:{type:'boolean'},
   }});
-  if (v.help) return console.log(tr("用法：node sync.mjs [--dry-run | --watch] [--config FILE] [--state FILE]\n不带参数时上报一次。Dry-run 不发送请求，也不写入状态。","Usage: node sync.mjs [--dry-run | --watch] [--config FILE] [--state FILE]\nWith no flags: run one upload pass. Dry-run makes no requests and writes no state."));
-  if (v.watch && v['dry-run']) throw Error('use --dry-run without --watch');
+  const preview = v.preview || v['dry-run'];
+  if (v.help) return console.log(tr("用法：node sync.mjs [--preview | --watch] [--config FILE] [--state FILE]\n不带参数时上报一次。预览不联网、不写状态。","Usage: node sync.mjs [--preview | --watch] [--config FILE] [--state FILE]\nWith no flags: run one upload pass. Preview makes no requests and writes no state."));
+  if (v.watch && preview) throw Error('use --preview without --watch');
   const configPath=resolve(v.config||join(userRoot,'config.json'));
   let file={};
   if (existsSync(configPath)) { privateMode(configPath); file=JSON.parse(readFileSync(configPath,'utf8')); }
   else if (v.config) throw Error('specified config file not found');
-  const c = config({...file,...process.env},v['dry-run']);
+  const c = config({...file,...process.env},preview);
   let stopped=false, timer, wake;
   for (const signal of ['SIGINT','SIGTERM']) process.on(signal,()=>{stopped=true;clearTimeout(timer);wake?.();});
   const statePath = resolve(v.state||join(dirname(configPath),'state.sqlite'));
@@ -301,11 +323,18 @@ async function main() {
     let failure;
     report?.start();
     try {
-      await scan(c,{dry:v['dry-run'],statePath,stats});
+      await scan(c,{dry:preview,statePath,stats});
       if (!v.watch && process.stdout.isTTY) {
-        if (v['dry-run']) console.log(tr('预览：'+stats.pending+' 条候选记录，未上报。','Preview: '+stats.pending+' candidate records. Nothing uploaded.'));
+        if (preview) {
+          console.log(tr('预览：本轮待发送 '+stats.pending+' 条（按本地去重，未联网）。','Preview: '+stats.pending+' locally pending records. No requests sent.'));
+          for (const group of stats.groups) {
+            const effort = group.reasoning_effort ?? tr('未记录','not recorded');
+            console.log('  '+group.model+' / '+effort+': '+group.count);
+          }
+        }
         else if (stats.added || stats.duplicates) console.log(tr('上报完成：新增 '+stats.added+' 条，重复 '+stats.duplicates+' 条。','Sync complete: '+stats.added+' added, '+stats.duplicates+' duplicates.'));
-        else console.log(tr('没有新增用量。','No new usage.'));
+        else if (!stats.active && !stats.unreadable) console.log(tr('没有新增用量。','No new usage.'));
+        if (stats.active) console.log(tr('本轮暂跳过 '+stats.active+' 个最近写入的数据库，稍后可重试。','Deferred '+stats.active+' recently written databases; retry later.'));
         if (stats.unreadable) console.error(tr('有 '+stats.unreadable+' 个数据库无法读取。',stats.unreadable+' databases could not be read.'));
       } else if (!v.watch || stats.pending || stats.unreadable) log(JSON.stringify(stats));
       if (!v.watch && stats.unreadable) process.exitCode=2;

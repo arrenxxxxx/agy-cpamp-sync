@@ -139,7 +139,7 @@ try {
       atomic(cfg,JSON.stringify(data,null,2)+'\n');
       console.log(tr('\n  ✓ 配置已保存，未上报，也不会在后台运行。','\n  ✓ Config saved. Nothing uploaded and no background service runs.'));
       console.log(tr('  上报一次：','  Upload once: ')+ 'npx --yes agy-cpamp-sync sync');
-      console.log(tr('  只预览，不上报：','  Preview only: ')+ 'npx --yes agy-cpamp-sync dry-run');
+      console.log(tr('  只预览，不上报：','  Preview only: ')+ 'npx --yes agy-cpamp-sync preview');
     } else {
       setupSecret(app);
       for(const name of scripts) {

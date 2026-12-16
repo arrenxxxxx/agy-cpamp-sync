@@ -97,7 +97,7 @@ esac
                     self.assertFalse(unit.exists())
                     self.assertNotIn('SYNC_INTERVAL_SECONDS', data)
                     self.assertNotRegex((home / 'calls').read_text(), r'bootstrap|restart|enable|disable')
-                    dry = subprocess.run([node, CLI, 'dry-run'], env=env, capture_output=True, check=True, timeout=8)
+                    dry = subprocess.run([node, CLI, 'preview'], env=env, capture_output=True, check=True, timeout=8)
                     self.assertIn(b'"pending":0', dry.stdout)
                     self.assertFalse(state.exists())
                 else:
