@@ -132,6 +132,18 @@ function sig(path) {
   });
   return { stamp:JSON.stringify(files), mtime:Math.max(files[0][2],files[1]?.[2]||0) };
 }
+// Node 22.13 can finalize temporary SQLite statements while their iterators
+// are still live. Page synchronously inside the read transaction instead.
+function* generationRows(db) {
+  const first = db.prepare('SELECT idx,data FROM gen_metadata ORDER BY idx LIMIT 256');
+  const next = db.prepare('SELECT idx,data FROM gen_metadata WHERE idx>? ORDER BY idx LIMIT 256');
+  let rows = first.all();
+  while (rows.length) {
+    yield* rows;
+    if (rows.length < 256) break;
+    rows = next.all(rows.at(-1).idx);
+  }
+}
 function* readEvents(db, path, c, seen) {
   const tables = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name IN ('gen_metadata','steps','trajectory_meta')").all().map(r=>r.name));
   if (!tables.has('gen_metadata')) throw Error('unsupported database schema');
@@ -139,7 +151,7 @@ function* readEvents(db, path, c, seen) {
   const session = meta?.trajectory_id || meta?.cascade_id || basename(path,'.db');
   const byIdx = new Map(), byGen = new Map();
   if (tables.has('steps')) {
-    for (const r of db.prepare('SELECT idx,status,metadata FROM steps ORDER BY idx').iterate()) {
+    for (const r of db.prepare('SELECT idx,status,metadata FROM steps ORDER BY idx').all()) {
       const item = { idx:r.idx,status:r.status,...parseStepMeta(r.metadata) };
       byIdx.set(r.idx,item);
       if (item.genIdx!==null) {
@@ -148,7 +160,7 @@ function* readEvents(db, path, c, seen) {
       }
     }
   }
-  for (const r of db.prepare('SELECT idx,data FROM gen_metadata ORDER BY idx').iterate()) {
+  for (const r of generationRows(db)) {
     if (!r.data) continue;
     const g = parseGenMeta(r.data);
     const linked = byGen.get(r.idx) || g.stepIndices.map(i=>byIdx.get(i)).filter(Boolean);
