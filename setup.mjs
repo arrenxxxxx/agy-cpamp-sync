@@ -64,7 +64,7 @@ function removeStartup() {
   }
 }
 
-const scripts=['i18n.mjs','status.mjs','metadata.mjs','sync.mjs'];
+const scripts=['i18n.mjs','status.mjs','metadata.mjs','cpamp.mjs','sync.mjs'];
 function update() {
   for (const path of [root,app]) {
     if (!existsSync(path) || !lstatSync(path).isDirectory()) throw Error(tr("未找到本机安装，请先运行 setup","Local background installation not found. Run setup first."));

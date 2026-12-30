@@ -48,7 +48,7 @@ esac
   assert.match(calls,/kickstart|try-restart/);
   assert.equal(update('running').status,0);
   assert.equal(readFileSync(log,'utf8'),calls);
-  for (const script of ['sync.mjs','metadata.mjs','status.mjs']) {
+  for (const script of ['sync.mjs','metadata.mjs','status.mjs','cpamp.mjs']) {
     assert.deepEqual(readFileSync(join(app,script)),readFileSync(script));
   }
   assert.equal(readFileSync(cfg,'utf8'),data);

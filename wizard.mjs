@@ -4,7 +4,8 @@ import { statSync, existsSync } from 'node:fs';
 import { createInterface, emitKeypressEvents } from 'node:readline';
 import { Writable } from 'node:stream';
 import { stdin, stdout } from 'node:process';
-import { config } from './sync.mjs';
+import { checkPanel } from './cpamp.mjs';
+import { config, displayError } from './sync.mjs';
 
 const color = (code, text) => process.env.NO_COLOR !== undefined || process.env.TERM === 'dumb'
   ? text : '\x1b[' + code + 'm' + text + '\x1b[0m';
@@ -72,7 +73,7 @@ async function edit(i, data) {
     const next = {...data};
     try {
       if (i === 0) {
-        const host = await ask(tr("  管理面板地址（https://…） › ","  Management dashboard URL (https://…) › "));
+        const host = await ask(tr("  管理面板地址（v2 包含前缀，如 https://example.com/admin） › ","  Management dashboard URL (include the v2 prefix, e.g. https://example.com/admin) › "));
         if (!host) throw Error(tr("请填写地址","Enter a URL"));
         next.CPAMP_HOST = host;
       } else if (i === 1) {
@@ -143,9 +144,15 @@ export async function wizard(cfg, state, { automatic, hasStartup }) {
         ['manual',tr('保存配置 · 手动上报','Save config · Manual sync')],
         ...(automatic ? [['automatic',tr('配置并启动 · 自动上报','Configure and start · Automatic sync')]] : []),
         ['edit',tr('修改配置','Edit config')], ['cancel',tr('取消','Cancel')],
+        ['check',tr('测试连接 · 只读','Test connection · Read only')],
       ];
       const [action] = actions[await choose(actions.map((a,i)=>(i+1)+'  '+a[1]))];
       if (action==='cancel') throw cancelled;
+      if (action==='check') {
+        try { console.log(await checkPanel(c)); }
+        catch (error) { console.log(warn(displayError(error))); }
+        continue;
+      }
       if (action==='edit') {
         const i=await choose([...fields.slice(0,-1).map((f,i)=>(i+1)+'  '+f),tr('7  返回摘要','7  Back to summary')]);
         if (i<values.length) data=await edit(i,data);

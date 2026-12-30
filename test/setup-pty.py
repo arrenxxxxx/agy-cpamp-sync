@@ -1,6 +1,8 @@
 """Run the npm setup wizard in a private TTY with simulated service commands."""
 import datetime
 import hashlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import threading
 import json
 import os
 from pathlib import Path
@@ -16,7 +18,7 @@ CLI = Path(sys.argv.pop(1) if len(sys.argv) > 1 else 'cli.mjs').resolve()
 
 
 class Setup(unittest.TestCase):
-    def run_case(self, key, date, mode, locale='zh'):
+    def run_case(self, key, date, mode, locale='zh', url='https://example.invalid'):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             (home / '.gemini/antigravity-cli/conversations').mkdir(parents=True)
@@ -54,7 +56,7 @@ esac
                 def t(zh, en):
                     return zh if locale == 'zh' else en
 
-                send(t('管理面板地址', 'Management dashboard URL'), 'https://example.invalid')
+                send(t('管理面板地址', 'Management dashboard URL'), url)
                 send(t('管理 Key（不回显）', 'admin key (hidden)'), 'fake-admin')
                 send(t('客户端 Key（不回显）', 'client key (hidden)'), key)
                 if not key:
@@ -65,6 +67,9 @@ esac
                 send('YYYY-MM-DD [' + today + ']', date)
                 send(t('配置摘要', 'Configuration'))
                 send(t('全部历史记录','All history') if date == 'all' else (date or today) + ' 00:00 UTC')
+                if url.startswith('http://127.0.0.1:'):
+                    send(t('5  测试连接', '5  Test connection'), '5', False)
+                    send(t('CPAMP v2 管理接口验证成功', 'CPAMP v2 management API authenticated'))
                 send(t('4  取消', '4  Cancel'), {'manual':'', 'automatic':'2', 'cancel':'4'}[mode], mode=='manual')
                 if mode == 'automatic':
                     send(t('秒数 30–3600', 'Seconds, 30–3600'), '29')
@@ -119,6 +124,30 @@ esac
                 if proc.poll() is None:
                     proc.kill()
                     proc.wait()
+
+    def test_check_before_cancel(self):
+        calls = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                calls.append((self.path, self.headers.get('Authorization')))
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.end_headers()
+                self.wfile.write(b'{"sessions":[],"total":0}')
+
+            def log_message(self, *args):
+                pass
+
+        with HTTPServer(('127.0.0.1', 0), Handler) as server:
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                self.run_case('fake-client', '', 'cancel', url=f'http://127.0.0.1:{server.server_port}/admin')
+            finally:
+                server.shutdown()
+                thread.join()
+        self.assertEqual(calls, [('/admin/api/v2/cpamp/v0/management/usage/import-sessions?limit=1', 'Bearer fake-admin')])
 
     def test_setup(self):
         self.run_case('fake-client', '', 'manual', 'en')

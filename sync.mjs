@@ -6,6 +6,7 @@ import { homedir, platform } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { checkPanel, importPath, resolvePanel } from './cpamp.mjs';
 import { reporter } from './status.mjs';
 import { parseStepMeta, parseGenMeta, hasTokens, extractReasoningEffort } from './metadata.mjs';
 
@@ -35,8 +36,13 @@ export function config(env, dry = false) {
   if (!dry || env.CPAMP_HOST) {
     try { host = new URL(env.CPAMP_HOST); } catch { throw Error('CPAMP_HOST must be an explicit HTTPS URL'); }
     if ((host.protocol !== 'https:' && !(host.protocol === 'http:' && localHTTP.has(host.hostname))) ||
-        host.username || host.password || host.search || host.hash) throw Error('use HTTPS, or HTTP on loopback only; no URL credentials, query, or fragment');
-    host.pathname = host.pathname.replace(/\/+$/, '') + '/v0/management/usage/import';
+        host.username || host.password || host.href.includes('?') || host.href.includes('#')) throw Error('use HTTPS, or HTTP on loopback only; no URL credentials, query, or fragment');
+    // Keep the original URL as the dedup identity across a server-side upgrade.
+    host.pathname = host.pathname.replace(/\/+$/, '') + importPath;
+    if (env.CPAMP_ADMIN_PREFIX) {
+      if (!/^\/[\w-]+$/.test(env.CPAMP_ADMIN_PREFIX)) throw Error('invalid CPAMP_ADMIN_PREFIX');
+      data.adminPrefix = env.CPAMP_ADMIN_PREFIX;
+    }
   }
   data.url = host?.href || '';
   data.key = env.CPAMP_ADMIN_KEY || '';
@@ -172,7 +178,7 @@ function* readEvents(db, path, c, seen) {
     if (event && !seen(event.event_hash)) yield event;
   }
 }
-export async function upload(c, events) {
+async function upload(c, events) {
   let response;
   try {
     response = await fetch(c.url,{
@@ -200,7 +206,7 @@ export async function scan(c,{
 }={}) {
   // Setup and service management only need config(), not the SQLite runtime.
   const { DatabaseSync } = await import('node:sqlite');
-  let state;
+  let state, target;
 
   try {
     if (!dry) {
@@ -242,7 +248,8 @@ export async function scan(c,{
         async function send() {
           if (!batch.length || dry) return;
           try {
-            const ack = await upload(c,batch);
+            target ??= await resolvePanel(c);
+            const ack = await upload({url:target.url,key:c.key},batch);
             stats.added+=ack.added;
             stats.duplicates+=ack.skipped;
             stats.ackAt=Date.now();
@@ -295,7 +302,13 @@ const zhErrors = {
   "CPAMP did not acknowledge the full batch; local state not advanced":"CPAMP 未确认整批数据，未更新本地去重状态",
   "specified config file not found":"找不到指定的配置文件"
 };
-function displayError(error) {
+export function displayError(error) {
+  if (error.message==='CPAMP probe invalid') return tr('未识别 CPAMP 管理接口，请检查面板地址和 v2 管理前缀。','CPAMP API not recognized. Check the dashboard URL and v2 admin prefix.');
+  const probe=/^CPAMP probe HTTP (\d{3})$/.exec(error.message);
+  if (probe) {
+    const hint = ['401','403'].includes(probe[1]) ? tr('，请检查管理 Key 和权限。','. Check the admin key and permissions.') : '';
+    return tr('CPAMP 连接测试失败，HTTP ','CPAMP check failed, HTTP ')+probe[1]+hint;
+  }
   if (language()!=='zh') return error.message;
   const http=/^CPAMP import HTTP (\d{3})$/.exec(error.message);
   return http ? 'CPAMP 导入失败：HTTP '+http[1] : Object.hasOwn(zhErrors,error.message) ? zhErrors[error.message] : error.message;
@@ -303,16 +316,18 @@ function displayError(error) {
 async function main() {
   const { values:v } = parseArgs({ options:{
     config:{type:'string'}, state:{type:'string'}, preview:{type:'boolean'}, 'dry-run':{type:'boolean'},
-    watch:{type:'boolean'}, help:{type:'boolean'},
+    check:{type:'boolean'}, watch:{type:'boolean'}, help:{type:'boolean'},
   }});
   const preview = v.preview || v['dry-run'];
-  if (v.help) return console.log(tr("用法：node sync.mjs [--preview | --watch] [--config FILE] [--state FILE]\n不带参数时上报一次。预览不联网、不写状态。","Usage: node sync.mjs [--preview | --watch] [--config FILE] [--state FILE]\nWith no flags: run one upload pass. Preview makes no requests and writes no state."));
+  if (v.help) return console.log(tr("用法：node sync.mjs [--check | --preview | --watch] [--config FILE] [--state FILE]\n不带参数时上报一次。预览不联网、不写状态。","Usage: node sync.mjs [--check | --preview | --watch] [--config FILE] [--state FILE]\nWith no flags: run one upload pass. Preview makes no requests and writes no state."));
+  if (v.check && (v.watch || preview)) throw Error('use --check alone');
   if (v.watch && preview) throw Error('use --preview without --watch');
   const configPath=resolve(v.config||join(userRoot,'config.json'));
   let file={};
   if (existsSync(configPath)) { privateMode(configPath); file=JSON.parse(readFileSync(configPath,'utf8')); }
   else if (v.config) throw Error('specified config file not found');
   const c = config({...file,...process.env},preview);
+  if (v.check) return console.log(await checkPanel(c));
   let stopped=false, timer, wake;
   for (const signal of ['SIGINT','SIGTERM']) process.on(signal,()=>{stopped=true;clearTimeout(timer);wake?.();});
   const statePath = resolve(v.state||join(dirname(configPath),'state.sqlite'));

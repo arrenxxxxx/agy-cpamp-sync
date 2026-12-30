@@ -31,15 +31,22 @@ function fixture(t) {
   utimesSync(path,new Date(0),new Date(0));
   return {root,dir,path,statePath:join(root,'state.sqlite')};
 }
-async function endpoint(t,answer) {
-  const calls=[];
+const legacyImport='/v0/management/usage/import';
+const sessions=legacyImport+'-sessions?limit=1';
+const listSessions=res=>res.writeHead(200,{'content-type':'application/json'}).end('{"total":0,"sessions":[]}');
+async function endpoint(t,answer,probe=(req,res)=>req.url===sessions ? listSessions(res) : res.writeHead(404).end()) {
+  const calls=[], reads=[];
   const server=createServer(async(req,res)=>{
     let raw='';for await(const chunk of req)raw+=chunk;
+    if (req.method==='GET') {
+      reads.push({url:req.url,auth:req.headers.authorization});
+      return probe(req,res);
+    }
     calls.push({raw,url:req.url,auth:req.headers.authorization});
     answer(req,res,raw);
   });
   await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>server.close());
-  return {calls,url:'http://127.0.0.1:'+server.address().port};
+  return {calls,reads,url:'http://127.0.0.1:'+server.address().port};
 }
 const run=(args)=>new Promise((r,j)=>{
   const child=spawn(process.execPath,args,{stdio:['ignore','pipe','pipe']});
@@ -53,7 +60,7 @@ test('CLI dry run and upload: privacy, stable hash, token arithmetic, and increm
   const args=[resolve('sync.mjs'),'--config',cfg,'--state',f.statePath];
   const dry=await run([resolve('cli.mjs'),'dry-run',...args.slice(1)]);
   assert.equal(dry.code,0,dry.err);assert.match(dry.out,/"pending":1/);
-  assert.equal(ep.calls.length,0);assert.equal(existsSync(f.statePath),false);
+  assert.equal(ep.calls.length+ep.reads.length,0);assert.equal(existsSync(f.statePath),false);
   const first=await run(args); assert.equal(first.code,0,first.err || first.out);
   const [call]=ep.calls, event=JSON.parse(call.raw);
   assert.equal(call.url,'/v0/management/usage/import');assert.equal(call.auth,'Bearer mock-admin-secret');
@@ -155,6 +162,8 @@ test('database scans across SQLite page boundaries without skipping records',asy
   for(let i=2;i<=257;i++) insert.run(i,proto);
   db.exec('COMMIT');
   db.close();
+  // Filesystem timestamps can be more precise than Date.now().
+  utimesSync(f.path,new Date(0),new Date(0));
   const c=config(env('http://127.0.0.1:1',f.dir));
   const result=await scan(c,{dry:true,grace:0});
   assert.equal(result.pending,257);
@@ -275,4 +284,92 @@ test('watch records a rejected mock batch with backoff and no secrets',async t=>
     await new Promise(resolve=>setTimeout(resolve,50));
   }
   assert.fail('no completed watch cycle');
+});
+
+test('v1 to v2 with a same-origin redirect preserves the original scope and only sends new events',async t=>{
+  const f=fixture(t);
+  let migrated=false;
+  const ep=await endpoint(t,(_req,res)=>res.end(JSON.stringify(reply(1))), (req,res)=>{
+    if (!migrated && req.url===sessions) return listSessions(res);
+    if (req.url==='/') return res.writeHead(302,{Location:'/admin'}).end();
+    if (req.url==='/admin/api/v2/cpamp'+sessions) return listSessions(res);
+    res.writeHead(404).end();
+  });
+  const settings=env(ep.url,f.dir);
+  const c=config(settings);
+  assert.equal(c.scope,hash(JSON.stringify([ep.url+legacyImport,c.apiHash,c.email,''])));
+  assert.equal((await scan(c,f)).added,1);
+  migrated=true;
+  const db=new DatabaseSync(f.path);
+  db.prepare('INSERT INTO gen_metadata VALUES (?,?)').run(2,proto);
+  db.close();
+  const opts={...f,grace:-100000};
+  assert.equal((await scan(config(settings),{...opts,dry:true})).pending,1);
+  assert.equal(ep.reads.length,1);
+  assert.equal((await scan(config(settings),opts)).added,1);
+  assert.deepEqual(ep.calls.map(r=>r.url),[legacyImport,'/admin/api/v2/cpamp'+legacyImport]);
+  assert.notEqual(JSON.parse(ep.calls[0].raw).event_hash,JSON.parse(ep.calls[1].raw).event_hash);
+  assert.equal(ep.reads.find(r=>r.url==='/').auth,undefined);
+  const override=config({...settings,CPAMP_ADMIN_PREFIX:'/admin'});
+  assert.equal(override.scope,c.scope);
+  assert.equal((await scan(override,{...opts,useFileCache:false})).pending,0);
+  assert.equal(ep.reads.length,4);
+  assert.notEqual(config({...settings,CPAMP_HOST:ep.url+'/other'}).scope,c.scope);
+  assert.throws(()=>config({...settings,CPAMP_ADMIN_PREFIX:'//evil.test'}),/PREFIX/);
+});
+
+test('check uses authenticated GET only, supports v1, explicit v2 paths and a prefix override',async t=>{
+  const f=fixture(t);
+  const ep=await endpoint(t,(_req,res)=>res.end(),(req,res)=>{
+    if ([sessions,'/custom-42/api/v2/cpamp'+sessions,'/legacy'+sessions].includes(req.url)) return listSessions(res);
+    res.writeHead(404).end();
+  });
+  const cfg=join(f.root,'config.json');
+  for (const [path,prefix,version] of [['','',1],['/legacy','',1],['/custom-42/','',2],['','/custom-42',2]]) {
+    writeFileSync(cfg,JSON.stringify({...env(ep.url+path,join(f.root,'missing')),CPAMP_ADMIN_PREFIX:prefix}),{mode:0o600});
+    const r=await run(['cli.mjs','check','--config',cfg]);
+    assert.equal(r.code,0,r.err);
+    assert.match(r.out,new RegExp('CPAMP v'+version));
+    assert.doesNotMatch(r.out+r.err,/mock-admin|mock-client|fixture@|custom-42/);
+  }
+  assert.equal(ep.reads.length,5);
+  assert.ok(ep.reads.every(r=>r.auth==='Bearer mock-admin-secret'));
+  assert.equal(ep.calls.length,0);
+  assert.equal(existsSync(f.statePath),false);
+});
+
+test('custom v2 prefix resolves once per pass and never retries a rejected POST on another route',async t=>{
+  const f=fixture(t);
+  const db=new DatabaseSync(f.path);
+  for(let i=2;i<=101;i++) db.prepare('INSERT INTO gen_metadata VALUES (?,?)').run(i,proto);
+  db.close();
+  const ep=await endpoint(t,(req,res,raw)=>{
+    if (raw.trim().split('\n').length===100) res.end(JSON.stringify(reply(100)));
+    else res.writeHead(404).end();
+  },(_req,res)=>listSessions(res));
+  const c=config(env(ep.url+'/private_42/',f.dir));
+  const opts={...f,grace:-100000};
+  await assert.rejects(scan(c,opts),/import HTTP 404/);
+  assert.equal(ep.reads.length,1);
+  assert.equal(ep.calls.length,2);
+  assert.ok(ep.calls.every(r=>r.url==='/private_42/api/v2/cpamp'+legacyImport && r.auth==='Bearer mock-admin-secret'));
+  assert.equal((await scan(c,{...opts,dry:true})).pending,1);
+});
+
+test('probe blocks authentication errors, HTML, malformed JSON and off-site redirects before upload',async t=>{
+  const f=fixture(t);
+  const other=await endpoint(t,(_req,res)=>res.end());
+  for (const status of [401,403,503,307,200,404,0]) {
+    const ep=await endpoint(t,(_req,res)=>res.end(),(req,res)=>{
+      if (req.url==='/' || status===307) return res.writeHead(307,{Location:other.url+'/admin'}).end();
+      if (!status) return res.writeHead(200,{'content-type':'application/json'}).end('{"ok":true}');
+      res.writeHead(status,{'content-type':'text/html'}).end('<html>login</html>');
+    });
+    const c=config(env(ep.url,f.dir));
+    await assert.rejects(scan(c,f),/CPAMP probe/);
+    assert.equal(ep.calls.length,0);
+    if ([401,403,503,307].includes(status)) assert.equal(ep.reads.length,1);
+    assert.equal((await scan(c,{...f,dry:true})).pending,1);
+  }
+  assert.equal(other.calls.length+other.reads.length,0);
 });

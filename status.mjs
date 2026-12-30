@@ -6,11 +6,12 @@ import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 // file paths, URLs and response bodies, so never serialize their raw messages.
 export function failureReason(error) {
   const message = error?.message || '';
-  const http = /^CPAMP import HTTP (\d{3})$/.exec(message);
+  const http = /^CPAMP (?:import|probe) HTTP (\d{3})$/.exec(message);
   if (http) {
     const hint = {401:'检查管理 Key',403:'检查导入权限',404:'检查管理面板地址',429:'请求受限'}[http[1]];
     return 'HTTP '+http[1]+(hint ? ' · '+hint : '');
   }
+  if (message==='CPAMP probe invalid') return '检查面板地址和 v2 管理前缀';
   if (message.startsWith('CPAMP connection')) return '连接失败或超时，请检查网络与地址';
   if (message.startsWith('CPAMP returned')) return '导入回执格式无效';
   if (message.startsWith('CPAMP did not')) return '部分记录未获确认，将重试';

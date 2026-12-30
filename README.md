@@ -4,6 +4,8 @@
 
 把 Google Antigravity CLI 本机记录中的**模型用量统计**增量写到自己的 [CPAMP](https://github.com/cpamp-hq/cpamp)。不调用模型、不改 AGY 数据库、不上传对话正文。独立项目，不需要 Fork 或修改 CPAMP。
 
+For CPAMP v2, enter the dashboard URL including its prefix (for example, `https://example.com/admin`). Run `npx --yes agy-cpamp-sync@latest check` to verify access without scanning or uploading. Existing v1 users with a same-origin root redirect can keep their saved URL and run `update` in automatic mode.
+
 ## 运行
 
 需要 Node.js 22.13.0 或更高版本。实际扫描时部分 Node 版本会提示内置 SQLite 仍处于实验阶段。安装和查看状态时不会加载 SQLite。在平时运行 AGY 的电脑上，用普通账户执行：
@@ -31,9 +33,17 @@ bash setup.sh status
 - **切回手动**：已有配置无需重填，运行 `npx --yes agy-cpamp-sync uninstall` 停止后台并移除登录启动项。配置和去重状态保留，此后按需运行 `sync`。
 - Windows 可运行 `setup` 配置手动模式；不提供后台启动项安装。为避免文件时间戳未及时更新导致漏扫，Windows 会重新检查已停止写入的库，只发本地尚未确认的事件。中文和英文按系统语言显示，也可设置 `AGY_LANG=zh` 或 `AGY_LANG=en` 覆盖（PowerShell 例：`$env:AGY_LANG = 'en'`）。
 
+## 连接 CPAMP
+
+- 新安装时，v1 填管理面板的基础地址，v2 填包含管理前缀的地址，如 `https://example.com/admin`。无需填写 API 路径。安装向导的摘要页可以选择「测试连接 · 只读」。
+- 已安装时，用 `npx --yes agy-cpamp-sync@latest check` 验证当前配置。也可以加 `--config FILE` 指定配置文件。它只读取管理接口，验证版本与管理 Key，不扫描对话库、不写去重状态，也不测试实际写入。
+- 从 v1 升到 v2 时，**保留原来的 CPAMP_HOST、客户端 Key、邮箱和回填起始日**，以复用本地去重状态。若原域名根路径会跳转到同源的单段管理前缀，脚本会自动识别。没有跳转时，保留旧地址并在原配置中加 `"CPAMP_ADMIN_PREFIX": "/admin"`，将 `/admin` 换成实际前缀。直接改动 `CPAMP_HOST` 路径会使用独立的去重范围。
+- 反代需允许管理接口的 `GET …/v0/management/usage/import-sessions?limit=1` 和 `POST …/v0/management/usage/import`。v2 在管理前缀后增加 `/api/v2/cpamp`。仅在有新增记录时探测一次接口，认证失败、返回格式异常或导入失败时不会换地址重发。带密钥和用量的请求不跟随重定向。
+
 | 配置 | 用途 |
 | --- | --- |
 | `CPAMP_HOST` | 自己的 CPAMP **管理面板**地址，不是 CPA 模型接口。要求 HTTPS，本机回环地址可 HTTP。 |
+| `CPAMP_ADMIN_PREFIX` | 可选。原站点升级到 v2 且无法自动发现时使用，如 `/admin`。如果面板地址已包含前缀，请留空。 |
 | `CPAMP_ADMIN_KEY` | CPAMP 导入接口接受的管理 Bearer Key。仅存在本机权限 600 的配置文件和对指定 CPAMP 的请求头。 |
 | `CPAMP_CLIENT_API_KEY` | 平常调用 CPA/Codex 使用的真实 Key。只用于计算 SHA-256，不保存原值、不发给 CPAMP。也可直接填 `CPAMP_CLIENT_API_KEY_HASH`。 |
 | `AGY_ACCOUNT_EMAIL` | 此批本地 AGY 记录所属账号。邮箱作为账号归属字段发给自己的 CPAMP，不是登录凭据。 |
